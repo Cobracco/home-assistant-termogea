@@ -14,9 +14,9 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from homeassistant.components import panel_custom
+from homeassistant.components import frontend, panel_custom
 from homeassistant.components.http import StaticPathConfig
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.loader import async_get_integration
 
 from .const import DOMAIN
@@ -111,3 +111,22 @@ async def async_register_panel(hass: HomeAssistant) -> None:
 
     hass.data[DATA_PANEL_REGISTERED] = True
     _LOGGER.debug("Pannello Termogea registrato su /%s", PANEL_URL_PATH)
+
+
+@callback
+def async_unregister_panel(hass: HomeAssistant) -> None:
+    """Remove the sidebar entry when the last Termogea entry is removed.
+
+    Senza questo, dopo aver eliminato l'impianto la voce "Termogea" resterebbe
+    nella barra laterale fino al riavvio, aprendo un pannello che non trova
+    nulla da configurare.
+
+    Il percorso statico del JS non viene rimosso: aiohttp non sa togliere una
+    rotta gia' aggiunta. Per questo DATA_STATIC_REGISTERED resta alzato, cosi'
+    una successiva riconfigurazione non prova ad aggiungerla una seconda volta.
+    """
+    if not hass.data.get(DATA_PANEL_REGISTERED):
+        return
+    frontend.async_remove_panel(hass, PANEL_URL_PATH, warn_if_unknown=False)
+    hass.data[DATA_PANEL_REGISTERED] = False
+    _LOGGER.debug("Pannello Termogea rimosso da /%s", PANEL_URL_PATH)
