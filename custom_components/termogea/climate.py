@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from datetime import timedelta
 
 from homeassistant.components.climate import ClimateEntity
 from homeassistant.components.climate.const import (
+    FAN_AUTO,
+    FAN_HIGH,
+    FAN_LOW,
+    FAN_MEDIUM,
     ClimateEntityFeature,
     HVACAction,
     HVACMode,
@@ -29,6 +35,7 @@ from .const import (
     ATTR_DEW_POINT,
     ATTR_EFFECTIVE_TARGET,
     ATTR_ENABLED,
+    ATTR_FAN_OVERRIDE_UNTIL,
     ATTR_HEATING_ACTIVE,
     ATTR_IS_COMMON_AREA,
     ATTR_MANUAL_OVERRIDE_ALLOWED,
@@ -45,6 +52,11 @@ from .const import (
     DATA_COORDINATOR,
     DATA_STORAGE,
     DOMAIN,
+    FAN_OVERRIDE_MINUTES,
+    FAN_OVERRIDE_RETRY_MAX,
+    FAN_OVERRIDE_RETRY_MINUTES,
+    FAN_SPEED_NOT_APPLICABLE,
+    FAN_SPEED_RAW_BY_MODE,
     SEASON_SUMMER,
     SEASON_WINTER,
     SERVICE_APPLY_ZONE_POLICY,
@@ -57,6 +69,26 @@ from .policy import (
     is_zone_conditioning_active,
     resolve_active_season,
 )
+
+_LOGGER = logging.getLogger(__name__)
+
+# const.py scrive i quattro modi ventola come stringhe, per non dover importare
+# il pacchetto climate di Home Assistant in un modulo che leggono anche il
+# flusso di configurazione e il coordinator. Qui il pacchetto c'e' gia', quindi
+# qui si verifica: se una versione futura di Home Assistant rinominasse uno di
+# quei modi, l'elenco pubblicato dall'entita' non corrisponderebbe piu' a quello
+# che il frontend si aspetta, e il comando smetterebbe di funzionare senza un
+# errore. Meglio una riga a log che un comando muto.
+_FAN_MODES_HA = {FAN_AUTO, FAN_LOW, FAN_MEDIUM, FAN_HIGH}
+if _FAN_MODES_HA != set(FAN_SPEED_RAW_BY_MODE):
+    _LOGGER.error(
+        "I modi ventola di Termogea (%s) non corrispondono piu' a quelli di "
+        "Home Assistant (%s): il comando della velocita' ventola non "
+        "funzionera' finche' FAN_SPEED_RAW_BY_MODE in const.py non viene "
+        "allineato",
+        sorted(FAN_SPEED_RAW_BY_MODE),
+        sorted(_FAN_MODES_HA),
+    )
 
 
 async def async_setup_entry(
@@ -82,6 +114,14 @@ class TermogeaClimateEntity(CoordinatorEntity, ClimateEntity):
         self._storage = storage
         self._zone_id = zone.zone_id
         self._manual_override_unsub = None
+        self._fan_override_unsub = None
+        # Il rientro a scadenza e il comando dell'utente scrivono sullo stesso
+        # registro e sulla stessa scadenza: senza lock possono incrociarsi.
+        self._fan_lock = asyncio.Lock()
+        # Ritentativi del rientro, non persistiti: un riavvio li azzera, e va
+        # bene cosi', perche' al riavvio si riparte comunque dalla scadenza
+        # salvata e un nuovo tentativo e' quel che si vuole.
+        self._fan_return_attempts = 0
         self._attr_name = zone.name
         self._attr_unique_id = f"{coordinator.config_entry.entry_id}_{zone.zone_id}"
         # Le zone senza registro OnOff non possono essere spente: espongono solo
@@ -91,6 +131,14 @@ class TermogeaClimateEntity(CoordinatorEntity, ClimateEntity):
         if self._has_onoff:
             self._attr_supported_features |= ClimateEntityFeature.TURN_ON
             self._attr_supported_features |= ClimateEntityFeature.TURN_OFF
+        # Il registro ventola viene mappato solo sulle zone che la ventola ce
+        # l'hanno davvero: il backfill in __init__.py lo scrive in
+        # configurazione solo dopo aver letto un valore ammesso (0/10/20/30), e
+        # lo lascia a None dove la centralina risponde 65535. Quindi qui basta
+        # guardare se e' mappato: niente euristiche sulle capacita' della zona.
+        self._has_fan = zone.fan_speed is not None
+        if self._has_fan:
+            self._attr_supported_features |= ClimateEntityFeature.FAN_MODE
 
     def _is_cooling_season(self) -> bool:
         """Return True quando la stagione operativa e' l'estate."""
@@ -119,10 +167,37 @@ class TermogeaClimateEntity(CoordinatorEntity, ClimateEntity):
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         await self._async_restore_manual_override_timer()
+        await self._async_restore_fan_override_timer()
 
     async def async_will_remove_from_hass(self) -> None:
         self._cancel_manual_override_timer()
+        self._cancel_fan_override_timer()
         await super().async_will_remove_from_hass()
+
+    @property
+    def fan_modes(self) -> list[str]:
+        """Modi ventola: automatico e le tre velocita'.
+
+        L'ordine e' quello di FAN_SPEED_RAW_BY_MODE, che va dal valore grezzo
+        piu' basso al piu' alto: automatico, poi 1, 2, 3.
+        """
+        return list(FAN_SPEED_RAW_BY_MODE)
+
+    @property
+    def fan_mode(self) -> str | None:
+        """Velocita' ventola letta dalla centralina.
+
+        None quando il registro non e' ancora stato letto o riporta un valore
+        che non conosciamo: meglio non mostrare niente che mostrare una
+        velocita' inventata. Home Assistant accetta None.
+        """
+        snapshot = self.coordinator.data.get(self._zone_id)
+        if snapshot is None:
+            return None
+        for modo, grezzo in FAN_SPEED_RAW_BY_MODE.items():
+            if grezzo == snapshot.fan_speed_raw:
+                return modo
+        return None
 
     @property
     def _zone(self) -> ZoneDefinition:
@@ -240,6 +315,13 @@ class TermogeaClimateEntity(CoordinatorEntity, ClimateEntity):
             ATTR_CUSTOM_SETPOINTS: zone.custom_setpoints,
             ATTR_SUPPORTS_COOLING: zone.supports_cooling,
             ATTR_SUPPORTS_DEHUMIDIFICATION: zone.supports_dehumidification,
+            # Solo sui fancoil: sulle altre zone sarebbe sempre None e darebbe
+            # l'impressione che la ventola ci sia ma non sia forzata.
+            **(
+                {ATTR_FAN_OVERRIDE_UNTIL: zone.fan_override_until}
+                if self._has_fan
+                else {}
+            ),
         }
 
     @property
@@ -314,6 +396,218 @@ class TermogeaClimateEntity(CoordinatorEntity, ClimateEntity):
             )
         else:
             await self.coordinator.async_request_refresh()
+
+    # --- Ventola: comando manuale che torna automatico da solo ---------------
+    #
+    # Stesso schema dell'override di setpoint qui sopra, e per la stessa
+    # ragione: la policy non gira nel ciclo di lettura del coordinator, quindi
+    # senza un timer nessuno riporterebbe mai la ventola ad automatico.
+    #
+    # La scadenza sta in zone.fan_override_until, persistita, cosi' il rientro
+    # sopravvive a un riavvio: altrimenti un riavvio nella finestra lascerebbe
+    # la ventola alla velocita' impostata per sempre. E' un campo separato da
+    # manual_override_until perche' le due cose devono scadere per conto loro:
+    # cambiare il setpoint non deve prolungare la ventola, ne' viceversa.
+
+    @staticmethod
+    def _fan_override_until_from_zone(zone: ZoneDefinition):
+        if not zone.fan_override_until:
+            return None
+        until = dt_util.parse_datetime(zone.fan_override_until)
+        if until is None:
+            return None
+        if until.tzinfo is None:
+            until = until.replace(tzinfo=dt_util.UTC)
+        return dt_util.as_utc(until)
+
+    def _cancel_fan_override_timer(self) -> None:
+        if self._fan_override_unsub is not None:
+            self._fan_override_unsub()
+            self._fan_override_unsub = None
+
+    @callback
+    def _async_fan_override_expired(self, _when) -> None:
+        self._fan_override_unsub = None
+        self.hass.async_create_task(self._async_return_fan_to_auto())
+
+    def _schedule_fan_override_timer(self) -> None:
+        self._cancel_fan_override_timer()
+        until = self._fan_override_until_from_zone(self._zone)
+        if until is None:
+            return
+        self._fan_override_unsub = async_track_point_in_utc_time(
+            self.hass,
+            self._async_fan_override_expired,
+            until,
+        )
+
+    async def _async_restore_fan_override_timer(self) -> None:
+        """Riprende il rientro dopo un riavvio, o lo esegue se e' gia' scaduto.
+
+        Se la scadenza e' gia' passata il rientro NON si aspetta qui: si lancia
+        e si lascia correre. Questo metodo gira dentro async_added_to_hass, e li'
+        Home Assistant aggiunge le entita' una alla volta con un tetto di tempo
+        complessivo; una scrittura di rete attesa per ognuno dei sei fancoil,
+        con una centralina lenta, mangerebbe quel tetto e lascerebbe fuori le
+        entita' ancora in coda. E' la stessa ragione per cui il gemello del
+        setpoint, qui sopra, chiama il suo servizio con blocking=False.
+        """
+        if not self._has_fan:
+            return
+        until = self._fan_override_until_from_zone(self._zone)
+        if until is None:
+            return
+        if dt_util.utcnow() >= until:
+            self.hass.async_create_task(self._async_return_fan_to_auto())
+            return
+        self._schedule_fan_override_timer()
+
+    async def _async_return_fan_to_auto(self) -> None:
+        """Riporta la ventola su automatico, ritentando se la scrittura fallisce.
+
+        L'ordine conta: si scrive PRIMA e si cancella la scadenza solo a
+        successo. Cancellarla prima vorrebbe dire che una scrittura fallita si
+        porta via anche il timer e l'attributo, e il fancoil resterebbe alla
+        velocita' forzata per sempre senza che nessuno se ne accorga: il
+        coordinator la ventola la legge soltanto, e nessuna policy la riscrive.
+        Non e' il caso del setpoint, dove la policy ripassa comunque.
+
+        Il momento piu' probabile per un fallimento e' proprio il peggiore:
+        subito dopo un riavvio, con la centralina ancora che si sveglia.
+        """
+        async with self._fan_lock:
+            await self._async_return_fan_to_auto_locked()
+
+    async def _async_return_fan_to_auto_locked(self) -> None:
+        zone = self._zone
+        if zone.fan_speed is None:
+            # Registro smappato nel frattempo dal flusso opzioni: non c'e' piu'
+            # dove scrivere, e la scadenza va tolta o resta li' a puntare niente.
+            if zone.fan_override_until is not None:
+                zone.fan_override_until = None
+                await self._storage.async_upsert_zone(zone)
+            return
+
+        try:
+            await self.coordinator.client.async_write_register_value(
+                zone.fan_speed,
+                FAN_SPEED_RAW_BY_MODE[FAN_AUTO],
+            )
+        except Exception as err:  # noqa: BLE001
+            self._fan_return_attempts += 1
+            if self._fan_return_attempts <= FAN_OVERRIDE_RETRY_MAX:
+                ritento = dt_util.utcnow() + timedelta(
+                    minutes=FAN_OVERRIDE_RETRY_MINUTES
+                )
+                zone.fan_override_until = ritento.isoformat()
+                await self._storage.async_upsert_zone(zone)
+                self._schedule_fan_override_timer()
+                _LOGGER.warning(
+                    "Zona %s: non sono riuscito a riportare la ventola su "
+                    "automatico (%s). Riprovo fra %s minuti (tentativo %s di %s)",
+                    zone.zone_id,
+                    err,
+                    FAN_OVERRIDE_RETRY_MINUTES,
+                    self._fan_return_attempts,
+                    FAN_OVERRIDE_RETRY_MAX,
+                )
+            else:
+                zone.fan_override_until = None
+                await self._storage.async_upsert_zone(zone)
+                self._fan_return_attempts = 0
+                _LOGGER.warning(
+                    "Zona %s: la ventola non torna su automatico dopo %s "
+                    "tentativi (%s). Smetto di riprovare: resta alla velocita' "
+                    "impostata finche' non la cambia qualcuno",
+                    zone.zone_id,
+                    FAN_OVERRIDE_RETRY_MAX,
+                    err,
+                )
+            return
+
+        self._fan_return_attempts = 0
+        if zone.fan_override_until is not None:
+            zone.fan_override_until = None
+            await self._storage.async_upsert_zone(zone)
+        _LOGGER.debug(
+            "Zona %s: ventola riportata su automatico alla scadenza",
+            zone.zone_id,
+        )
+        await self.coordinator.async_request_refresh()
+
+    async def async_set_fan_mode(self, fan_mode: str) -> None:
+        """Comanda la velocita' ventola, che dopo un'ora torna automatica.
+
+        Non si rifiuta a impianto spento, a differenza dell'accensione di una
+        zona: scegliere una velocita' non crea domanda e non fa partire niente,
+        e' una preferenza che la centralina usera' quando il fancoil servira'.
+
+        Prende lo stesso lock del rientro: senza, un comando che arriva mentre
+        il rientro e' a meta' si incrocia con lui, e la ventola puo' finire su
+        automatico con una scadenza appena impostata, cioe' nello stato
+        opposto a quello chiesto.
+        """
+        async with self._fan_lock:
+            await self._async_set_fan_mode_locked(fan_mode)
+
+    async def _async_set_fan_mode_locked(self, fan_mode: str) -> None:
+        zone = self._zone
+        if zone.fan_speed is None:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="fan_not_available",
+                translation_placeholders={"zone": zone.name},
+            )
+
+        grezzo = FAN_SPEED_RAW_BY_MODE.get(fan_mode)
+        if grezzo is None:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="fan_mode_unknown",
+                translation_placeholders={
+                    "mode": str(fan_mode),
+                    "modes": ", ".join(FAN_SPEED_RAW_BY_MODE),
+                },
+            )
+
+        # Non si scrive su un registro che non si e' ancora capito. Il backfill
+        # lo mappa solo dopo aver letto un valore ammesso, ma la configurazione
+        # e' anche modificabile a mano dal flusso opzioni: se il registro
+        # puntasse altrove, scriverci 10 o 30 comanderebbe chissa' cosa.
+        snapshot = self.coordinator.data.get(self._zone_id)
+        letto = None if snapshot is None else snapshot.fan_speed_raw
+        if letto is not None and letto not in FAN_SPEED_RAW_BY_MODE.values():
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key=(
+                    "fan_zone_has_none"
+                    if letto == FAN_SPEED_NOT_APPLICABLE
+                    else "fan_register_unexpected"
+                ),
+                translation_placeholders={"zone": zone.name, "value": str(letto)},
+            )
+
+        await self.coordinator.client.async_write_register_value(zone.fan_speed, grezzo)
+
+        # Un comando dell'utente chiude la partita dei ritentativi: qualunque
+        # rientro fallito prima riguardava una velocita' che non c'e' piu'.
+        self._fan_return_attempts = 0
+
+        if fan_mode == FAN_AUTO:
+            # Automatico e' gia' lo stato di riposo: non c'e' niente da cui
+            # rientrare, e un timer lasciato in piedi riscriverebbe automatico
+            # su una velocita' scelta dopo.
+            self._cancel_fan_override_timer()
+            if zone.fan_override_until is not None:
+                zone.fan_override_until = None
+                await self._storage.async_upsert_zone(zone)
+        else:
+            scadenza = dt_util.utcnow() + timedelta(minutes=FAN_OVERRIDE_MINUTES)
+            zone.fan_override_until = scadenza.isoformat()
+            await self._storage.async_upsert_zone(zone)
+            self._schedule_fan_override_timer()
+
+        await self.coordinator.async_request_refresh()
 
     async def async_set_temperature(self, **kwargs) -> None:
         temperature = kwargs.get("temperature")

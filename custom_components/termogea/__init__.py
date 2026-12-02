@@ -42,6 +42,9 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_ZONE_MAP_PATH,
     DOMAIN,
+    FAN_SPEED_NOT_APPLICABLE,
+    FAN_SPEED_OFFSET_FROM_HVAC,
+    FAN_SPEED_RAW_BY_MODE,
     MAX_REGISTER_SCAN,
     PLATFORMS,
     SEASON_MODE_SUMMER,
@@ -399,6 +402,96 @@ async def _sync_zone_capabilities_from_controller(
 
     if changed:
         await storage.async_save()
+
+
+async def _backfill_fan_speed_registers(
+    storage: TermogeaStorageManager,
+    client: TermogeaClient,
+) -> None:
+    """Mappa il registro velocita' ventola sulle zone che la ventola ce l'hanno.
+
+    A differenza di stagione e setpoint umidita', questo registro non compare
+    in nessuna chiave della configurazione che la centralina espone: non si
+    puo' risolvere per nome. Si ricava dalla posizione, perche' ogni zona
+    occupa dieci registri consecutivi su mod 5 e la ventola sta a +7 dal
+    registro OnOff (FAN_SPEED_OFFSET_FROM_HVAC).
+
+    Dedurre un registro dalla posizione e' un'inferenza, e scriverci sopra
+    alla cieca sarebbe il modo migliore per muovere il registro sbagliato di
+    un impianto vero. Per questo si LEGGE prima e si mappa solo quando il
+    valore letto e' uno dei quattro ammessi: 0/10/20/30. Dove la centralina
+    risponde 65535 la zona non ha la ventola (tutte le zone radianti) e il
+    registro resta non mappato, cosi' l'entita' climate non espone il comando.
+    Dove risponde qualcos'altro il blocco non e' come ce lo aspettiamo e si
+    lascia stare, con un warning invece che in silenzio.
+
+    Non distruttivo verso una mappatura diversa: tocca solo le zone dove
+    fan_speed e' ancora None, quindi un registro corretto a mano dal flusso
+    opzioni resta dov'e' stato messo. Attenzione pero' a cosa questo NON
+    significa: svuotare fan_mod/fan_reg dal form non e' una scelta che dura,
+    perche' riporta fan_speed a None e al riavvio dopo il sondaggio ripassa
+    proprio di li'. Per spostare il registro lo si imposta, non lo si cancella.
+    """
+    candidati: list[tuple[ZoneDefinition, RegisterDefinition]] = []
+    for zone in storage.config.zones:
+        if zone.fan_speed is not None or zone.hvac_mode is None:
+            continue
+        candidati.append(
+            (
+                zone,
+                RegisterDefinition(
+                    mod=zone.hvac_mode.mod,
+                    reg=zone.hvac_mode.reg + FAN_SPEED_OFFSET_FROM_HVAC,
+                    # scale e precision non li usa nessuno: la ventola si legge
+                    # e si scrive sul grezzo. Sono gli stessi che produce
+                    # _build_register dal form, che per questi due campi non
+                    # chiede niente e usa i suoi default; tenerli uguali evita
+                    # che un salvataggio del mapping tecnico cambi il registro
+                    # senza cambiare niente di vero.
+                    scale=1.0,
+                    precision=1,
+                ),
+            )
+        )
+
+    if not candidati:
+        return
+
+    try:
+        letture = await client.async_read_registers([reg for _, reg in candidati])
+    except (TermogeaApiError, TimeoutError, OSError) as err:
+        # Il sondaggio non e' indispensabile all'avvio: se la centralina non
+        # risponde si riparte senza ventola invece di impedire il setup, e si
+        # riprova al riavvio successivo.
+        _LOGGER.warning(
+            "Termogea: non sono riuscito a sondare i registri ventola (%s); "
+            "la velocita' ventola restera' non disponibile fino al prossimo avvio",
+            err,
+        )
+        return
+
+    ammessi = set(FAN_SPEED_RAW_BY_MODE.values())
+    mappate: list[str] = []
+    for (zone, registro), (grezzo, _scalato) in zip(candidati, letture):
+        if grezzo in ammessi:
+            zone.fan_speed = registro
+            mappate.append(zone.name)
+        elif grezzo is not None and grezzo != FAN_SPEED_NOT_APPLICABLE:
+            _LOGGER.warning(
+                "Zona %s: il registro mod=%s reg=%s legge %s, che non e' ne' una "
+                "velocita' ventola (0/10/20/30) ne' 65535. Non lo mappo: il blocco "
+                "di registri di questa zona non e' disposto come ci aspettiamo",
+                zone.zone_id,
+                registro.mod,
+                registro.reg,
+                grezzo,
+            )
+
+    if mappate:
+        await storage.async_save()
+        _LOGGER.info(
+            "Termogea: velocita' ventola disponibile per %s", ", ".join(mappate)
+        )
 
 
 def _same_mod_reg(a: RegisterDefinition | None, b: RegisterDefinition | None) -> bool:
@@ -1142,6 +1235,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             # Allinea capacita' (raffrescamento/deumidificazione) e riempi i
             # registri stagione/umidita' mancanti. Non distruttivo.
             await _sync_zone_capabilities_from_controller(storage, client)
+            # Dopo il mapping hvac_mode, da cui ricava la posizione: va in
+            # fondo perche' senza il registro OnOff non ha un riferimento.
+            await _backfill_fan_speed_registers(storage, client)
     except TermogeaAuthError as err:
         raise ConfigEntryAuthFailed(str(err)) from err
     except TermogeaApiError as err:
