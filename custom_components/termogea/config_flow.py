@@ -16,6 +16,7 @@ from .const import (
     CONF_REQUEST_TIMEOUT,
     CONF_SCAN_INTERVAL,
     CONF_ZONE_MAP_PATH,
+    DATA_STORAGE,
     DEFAULT_REQUEST_TIMEOUT,
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_ZONE_MAP_PATH,
@@ -444,9 +445,28 @@ class TermogeaOptionsFlow(config_entries.OptionsFlow):
         self._editing_zone_schedule_id: str | None = None
 
     async def _async_storage(self) -> TermogeaStorageManager:
+        """Return the storage manager, preferring the one the entry already uses.
+
+        Creare una seconda istanza sullo stesso Store significa lavorare su una
+        copia: se la configurazione cambia altrove mentre il flusso e' aperto
+        (un servizio, il pannello, un'altra scheda del browser), al salvataggio
+        il flusso riscriverebbe i dati vecchi sopra quelli nuovi. Si riusa
+        quindi l'istanza condivisa in hass.data, e si ripiega su una propria
+        solo quando l'entry non e' caricata.
+        """
         if self._storage is None:
-            self._storage = TermogeaStorageManager(self.hass, self.config_entry.entry_id)
-            await self._storage.async_load()
+            shared = (
+                self.hass.data.get(DOMAIN, {})
+                .get(self.config_entry.entry_id, {})
+                .get(DATA_STORAGE)
+            )
+            if shared is not None:
+                self._storage = shared
+            else:
+                self._storage = TermogeaStorageManager(
+                    self.hass, self.config_entry.entry_id
+                )
+                await self._storage.async_load()
         return self._storage
 
     async def _async_finish_and_reload(self, data: dict[str, Any] | None = None) -> FlowResult:

@@ -45,8 +45,10 @@ from .const import (
 )
 from .coordinator import TermogeaDataUpdateCoordinator
 from .models import RegisterDefinition, ZoneDefinition
+from .panel import async_register_panel
 from .policy import conditioning_is_cooling, evaluate_zone_policy, resolve_active_season
 from .storage_manager import TermogeaStorageManager
+from .websocket_api import async_register_websocket_api
 from .zone_map import ZoneMapError
 
 _LOGGER = logging.getLogger(__name__)
@@ -979,6 +981,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     _sync_zone_device_names(hass, entry, storage.config.zones)
     _sync_controller_device_name(hass, entry)
     _ensure_global_power_switch_enabled(hass, entry)
+
+    # Pannello grafico: comandi websocket e voce nella barra laterale. Si
+    # registrano qui, cosi' il pannello compare solo quando c'e' un impianto
+    # configurato; entrambe le funzioni sono idempotenti fra piu' entry.
+    # Un errore qui non deve impedire il funzionamento dell'integrazione: le
+    # entita' e i servizi restano validi anche senza pannello.
+    try:
+        async_register_websocket_api(hass)
+        await async_register_panel(hass)
+    except Exception:  # noqa: BLE001
+        _LOGGER.exception(
+            "Termogea: registrazione del pannello di configurazione fallita; "
+            "l'integrazione resta utilizzabile dalle opzioni"
+        )
+
     return True
 
 

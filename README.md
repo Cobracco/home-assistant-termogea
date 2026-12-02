@@ -53,6 +53,25 @@ Il repository e strutturato come custom integration standalone con un solo domin
 4. Seleziona categoria `Integration`.
 5. Installa `Termogea`.
 
+## Pannello di configurazione
+
+L'integrazione registra un **pannello grafico** nella barra laterale di Home Assistant (voce `Termogea`, riservata agli amministratori).
+
+Il pannello mostra tutte le zone in una griglia: se ne scelgono **una o piu'** con un clic e se ne modificano i setpoint (comfort, eco, assenza, notte, riposo) **in blocco**, scegliendo la stagione da un selettore in alto.
+
+Punti importanti del comportamento:
+
+- **si scrive solo quello che si modifica**: i campi lasciati intatti restano invariati in ogni zona. Quando le zone scelte hanno valori diversi, il campo mostra "Valori diversi" ed elenca sotto il valore di ciascuna zona;
+- i valori mostrati sono quelli **davvero in uso**: per una zona che segue i valori globali si mostrano i globali, non i campi memorizzati nella zona (che possono essere residui dell'importazione iniziale);
+- modificare un setpoint rende la zona **personalizzata**. Per non cambiare di colpo anche i setpoint non toccati, al momento del passaggio vengono fotografati nella zona i valori globali in uso di entrambe le stagioni;
+- in estate le **zone senza raffrescamento** non sono selezionabili e il riepilogo le elenca come escluse;
+- prima di scrivere viene mostrata un'**anteprima** con l'elenco puntuale dei cambiamenti;
+- se il salvataggio riesce ma la centralina non risponde, il pannello lo dice invece di dichiarare il successo.
+
+Il pannello usa tre comandi websocket (`termogea/get_config`, `termogea/set_zone_setpoints`, `termogea/set_zone_options`), tutti riservati agli amministratori.
+
+Restano nel flusso delle opzioni la connessione alla centralina, l'import e il mapping tecnico dei registri.
+
 ## Configurazione
 
 La configurazione primaria avviene dalla UI dell'integrazione:

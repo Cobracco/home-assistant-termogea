@@ -3,6 +3,7 @@
   "name": "Termogea",
   "codeowners": ["@Cobracco"],
   "config_flow": true,
+  "dependencies": ["http", "frontend", "panel_custom", "websocket_api"],
   "documentation": "https://github.com/Cobracco/home-assistant-termogea",
   "integration_type": "hub",
   "iot_class": "local_polling",
