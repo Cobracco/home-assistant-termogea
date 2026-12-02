@@ -417,15 +417,12 @@ class TermogeaClimateEntity(CoordinatorEntity, ClimateEntity):
         confermi. E' ottimistico per definizione, ma se la scrittura non fosse
         andata a buon fine non saremmo arrivati fin qui, e la lettura
         successiva correggerebbe comunque.
+
+        Il coordinator se ne occupa per intero, numero di sequenza compreso:
+        una lettura gia' in corso finirebbe altrimenti per rimettere il valore
+        di prima. Vedi TermogeaCoordinator._riapplica_spinte.
         """
-        data = self.coordinator.data
-        if not isinstance(data, dict):
-            return
-        snapshot = data.get(self._zone_id)
-        if snapshot is None:
-            return
-        snapshot.fan_speed_raw = raw
-        self.coordinator.async_set_updated_data(dict(data))
+        self.coordinator.async_spingi_valore(self._zone_id, "fan_speed_raw", raw)
 
     @staticmethod
     def _fan_override_until_from_zone(zone: ZoneDefinition):
@@ -697,11 +694,13 @@ class TermogeaClimateEntity(CoordinatorEntity, ClimateEntity):
             await self._storage.async_upsert_zone(zone)
             self._schedule_manual_override_timer()
 
-        snapshot = self.coordinator.data.get(self._zone_id)
-        if snapshot is not None:
-            snapshot.target_temperature = requested
-            # Push immediate UI update instead of waiting the next full poll.
-            self.coordinator.async_set_updated_data(dict(self.coordinator.data))
+        # Aggiornamento immediato dell'interfaccia, invece di aspettare il
+        # prossimo giro di lettura. Passa dal coordinator perche' una lettura
+        # gia' in corso rimetterebbe il setpoint di prima: vedi
+        # TermogeaCoordinator._riapplica_spinte.
+        self.coordinator.async_spingi_valore(
+            self._zone_id, "target_temperature", requested
+        )
 
         await self.coordinator.async_request_refresh()
 
