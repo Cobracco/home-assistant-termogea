@@ -35,6 +35,12 @@ SERVICE_FORCE_RELOGIN = "force_relogin"
 SERVICE_APPLY_ZONE_POLICY = "apply_zone_policy"
 SERVICE_APPLY_ALL_ZONE_POLICIES = "apply_all_zone_policies"
 SERVICE_SET_ZONE_ENABLED = "set_zone_enabled"
+SERVICE_READ_REGISTERS = "read_registers"
+
+# Tetto alla scansione di read_registers. Ogni richiesta HTTP copre
+# READ_BATCH_SIZE registri, quindi 256 sono 16 richieste alla centralina: tante
+# per un comando a mano, poche abbastanza da non tenerla occupata a lungo.
+MAX_REGISTER_SCAN = 256
 
 ATTR_ZONE_ID = "zone_id"
 ATTR_ASSIGNED_PEOPLE = "assigned_people"

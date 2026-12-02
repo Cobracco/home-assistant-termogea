@@ -36,6 +36,26 @@ Custom integration Home Assistant per controllare e configurare impianti **Termo
 - a impianto spento le zone non si accendono: comandi rifiutati prima di scrivere, accensioni esterne rimesse a riposo (vedi sotto)
 - supporto umidita zona (se registro disponibile)
 - import legacy da YAML
+- servizio `termogea.read_registers` per la diagnostica (vedi sotto)
+
+### Trovare un registro che non e ancora mappato
+
+`/api/command.php` della centralina risponde `401` senza sessione PHP, quindi dall'esterno non si
+leggono registri: l'unica che ce l'ha e l'integrazione. Il servizio **`termogea.read_registers`**
+espone quella capacita in sola lettura, e restituisce il risultato (`SupportsResponse.ONLY`):
+
+- **senza argomenti** elenca la mappatura gia nota (zona, campo, `mod`/`reg`, scala): dice quali
+  registri sono gia presi e intorno a quali conviene cercare;
+- con **`mod`**, **`start`** e **`count`** (max 256) legge i valori grezzi di un intervallo.
+
+Serve a scoprire su quale registro vive una grandezza che l'integrazione non mappa ancora: si
+fotografa un intervallo, si cambia la grandezza dal pannello della centralina, si rifotografa e si
+guarda cosa e cambiato. I valori sono **grezzi**, senza scala applicata: di un registro sconosciuto
+la scala non si sa, e inventarne una nasconderebbe proprio il dato che si cerca.
+
+Se un blocco fallisce (capita quando un registro dell'intervallo non esiste) il servizio ripiega
+sulle letture singole, cosi una lacuna non nasconde i quindici registri che le stanno intorno. Il
+servizio non scrive mai nessun registro.
 
 ### Il ripasso dopo la riaccensione
 
