@@ -303,6 +303,7 @@ def _zone_mapping_schema(defaults: ZoneDefinition | None = None) -> vol.Schema:
     hvac = _register_to_defaults(defaults.hvac_mode)
     season = _register_to_defaults(defaults.season_register)
     humidity_sp = _register_to_defaults(defaults.humidity_setpoint)
+    fan = _register_to_defaults(defaults.fan_speed)
     return vol.Schema(
         {
             vol.Optional("current_mod", default=current.get("mod", "")): str,
@@ -348,6 +349,13 @@ def _zone_mapping_schema(defaults: ZoneDefinition | None = None) -> vol.Schema:
                 "humidity_setpoint_scale",
                 default=humidity_sp.get("scale", 1.0) or 1.0,
             ): vol.Coerce(float),
+            # Registro velocita' ventola (solo fancoil): mod/reg e basta, i
+            # valori ammessi sono fissi (0 auto, 10/20/30 le tre velocita') e
+            # non ha senso renderli modificabili uno per uno. Normalmente lo
+            # riempie da solo il sondaggio all'avvio; questi campi servono per
+            # correggerlo a mano se su un impianto diverso sta altrove.
+            vol.Optional("fan_mod", default=_default_str(fan.get("mod"))): str,
+            vol.Optional("fan_reg", default=_default_str(fan.get("reg"))): str,
         }
     )
 
@@ -708,6 +716,12 @@ class TermogeaOptionsFlow(config_entries.OptionsFlow):
                     # mapping tecnico: qui vanno preservati senza modificarli.
                     season_register=current_zone.season_register if current_zone else None,
                     humidity_setpoint=current_zone.humidity_setpoint if current_zone else None,
+                    # Come sopra: la ventola si mappa nel passo tecnico, non qui.
+                    # Questa ricostruzione elenca i campi uno per uno, quindi
+                    # ogni campo che manca torna al default della dataclass: non
+                    # ripetere fan_speed qui significherebbe smappare la ventola
+                    # ogni volta che si salva la scheda di una zona, in silenzio.
+                    fan_speed=current_zone.fan_speed if current_zone else None,
                     people=list(user_input.get("people", [])),
                     presence_sensor=user_input.get("presence_sensor") or None,
                     is_common_area=bool(user_input["is_common_area"]),
@@ -715,6 +729,11 @@ class TermogeaOptionsFlow(config_entries.OptionsFlow):
                     manual_override_allowed=bool(user_input["manual_override_allowed"]),
                     manual_override_temp=current_zone.manual_override_temp if current_zone else None,
                     manual_override_until=current_zone.manual_override_until if current_zone else None,
+                    # Scadenza in corso della ventola: va preservata come quella
+                    # del setpoint, o salvare la scheda zona mentre la ventola e'
+                    # forzata la lascerebbe forzata per sempre, senza piu' nessuna
+                    # scadenza da cui far ripartire il timer al riavvio.
+                    fan_override_until=current_zone.fan_override_until if current_zone else None,
                     custom_setpoints=bool(user_input.get("custom_setpoints", False)),
                     custom_schedule=bool(user_input.get("custom_schedule", False)),
                     schedule_enabled=bool(user_input.get("schedule_enabled", True)),
@@ -850,6 +869,7 @@ class TermogeaOptionsFlow(config_entries.OptionsFlow):
                 # vuoti) _build_register restituisce None senza inventare comandi.
                 season_register=_build_register("season", user_input),
                 humidity_setpoint=_build_register("humidity_setpoint", user_input),
+                fan_speed=_build_register("fan", user_input),
                 people=current_zone.people,
                 presence_sensor=current_zone.presence_sensor,
                 is_common_area=current_zone.is_common_area,
@@ -857,6 +877,7 @@ class TermogeaOptionsFlow(config_entries.OptionsFlow):
                 manual_override_allowed=current_zone.manual_override_allowed,
                 manual_override_temp=current_zone.manual_override_temp,
                 manual_override_until=current_zone.manual_override_until,
+                fan_override_until=current_zone.fan_override_until,
                 custom_setpoints=current_zone.custom_setpoints,
                 custom_schedule=current_zone.custom_schedule,
                 schedule_enabled=current_zone.schedule_enabled,

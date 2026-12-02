@@ -181,7 +181,9 @@
           "season_summer_value": "Valore raw stagione estate",
           "humidity_setpoint_mod": "MOD setpoint umidita",
           "humidity_setpoint_reg": "REG setpoint umidita",
-          "humidity_setpoint_scale": "Scala setpoint umidita"
+          "humidity_setpoint_scale": "Scala setpoint umidita",
+          "fan_mod": "Modulo velocita' ventola",
+          "fan_reg": "Registro velocita' ventola"
         }
       },
       "edit_zone_select": {
@@ -351,6 +353,18 @@
   "exceptions": {
     "plant_off_zone_on": {
       "message": "Impianto spento: accendi Termogea Power prima di accendere la zona."
+    },
+    "fan_not_available": {
+      "message": "La zona {zone} non ha la ventola: il registro della velocità non è mappato."
+    },
+    "fan_mode_unknown": {
+      "message": "Velocità ventola {mode} sconosciuta. Ammesse: {modes}."
+    },
+    "fan_zone_has_none": {
+      "message": "La zona {zone} non ha la ventola: la centralina risponde {value} sul registro."
+    },
+    "fan_register_unexpected": {
+      "message": "Il registro ventola della zona {zone} legge {value}, che non è una velocità nota. Non ci scrivo."
     }
   }
 }

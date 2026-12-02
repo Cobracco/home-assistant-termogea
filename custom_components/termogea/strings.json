@@ -164,7 +164,9 @@
           "season_summer_value": "Season summer raw value",
           "humidity_setpoint_mod": "Humidity setpoint MOD",
           "humidity_setpoint_reg": "Humidity setpoint REG",
-          "humidity_setpoint_scale": "Humidity setpoint scale"
+          "humidity_setpoint_scale": "Humidity setpoint scale",
+          "fan_mod": "Fan speed mod",
+          "fan_reg": "Fan speed reg"
         }
       },
       "edit_zone_select": {
@@ -272,6 +274,18 @@
   "exceptions": {
     "plant_off_zone_on": {
       "message": "Termogea Power is off: switch the plant on before turning a zone on."
+    },
+    "fan_not_available": {
+      "message": "Zone {zone} has no fan: the fan speed register is not mapped."
+    },
+    "fan_mode_unknown": {
+      "message": "Unknown fan mode {mode}. Allowed: {modes}."
+    },
+    "fan_zone_has_none": {
+      "message": "Zone {zone} has no fan: the controller reports {value} on the fan register."
+    },
+    "fan_register_unexpected": {
+      "message": "The fan register of zone {zone} reads {value}, which is not a known fan speed. Refusing to write to it."
     }
   }
 }

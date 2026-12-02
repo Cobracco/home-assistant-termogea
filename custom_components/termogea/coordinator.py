@@ -29,6 +29,7 @@ _FIELD_CURRENT_HUMIDITY = "current_humidity"
 _FIELD_TARGET_TEMPERATURE = "target_temperature"
 _FIELD_HVAC_MODE = "hvac_mode"
 _FIELD_ZONE_STATUS = "zone_status"
+_FIELD_FAN_SPEED = "fan_speed"
 
 
 class TermogeaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ZoneSnapshot]]):
@@ -93,6 +94,13 @@ class TermogeaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ZoneSnapshot
                 reads.append((zone.zone_id, _FIELD_HVAC_MODE, zone.hvac_mode))
             if zone.status_register is not None:
                 reads.append((zone.zone_id, _FIELD_ZONE_STATUS, zone.status_register))
+            if zone.fan_speed is not None:
+                # Mappato solo dove il sondaggio all'avvio ha trovato una
+                # ventola, quindi qui si legge un registro per fancoil e niente
+                # sulle zone radianti. Il batch dev_cmd ne porta 16 per
+                # richiesta: sei zone in piu' non aggiungono nemmeno una
+                # richiesta HTTP al ciclo.
+                reads.append((zone.zone_id, _FIELD_FAN_SPEED, zone.fan_speed))
         return reads
 
     async def _async_read_all(
@@ -343,6 +351,7 @@ class TermogeaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ZoneSnapshot
                 target_value = previous.target_temperature if previous is not None else None
                 hvac_mode = previous.hvac_mode if previous is not None else None
                 status_value = previous.status_value if previous is not None else None
+                fan_speed_raw = previous.fan_speed_raw if previous is not None else None
 
                 result = values.get((zone.zone_id, _FIELD_CURRENT_TEMPERATURE))
                 if result is not None:
@@ -377,6 +386,14 @@ class TermogeaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ZoneSnapshot
                     raw_values["zone_status"] = status_raw
                     status_value = status_raw
 
+                result = values.get((zone.zone_id, _FIELD_FAN_SPEED))
+                if result is not None:
+                    fan_raw, _ = result
+                    raw_values[_FIELD_FAN_SPEED] = fan_raw
+                    # Grezzo e non scalato: 65535 significa "zona senza
+                    # ventola", e con il divisore 10 diventerebbe 6553.5.
+                    fan_speed_raw = fan_raw
+
                 # Punto di rugiada per zona: calcolato solo quando temperatura e
                 # umidita' sono valide. humidity_value e' gia' None quando il
                 # raw era una sentinella o una lettura implausibile.
@@ -388,6 +405,7 @@ class TermogeaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ZoneSnapshot
                     target_temperature=target_value,
                     hvac_mode=hvac_mode,
                     status_value=status_value,
+                    fan_speed_raw=fan_speed_raw,
                     raw_values=raw_values,
                     season=self.observed_season,
                     dew_point=dew_point,

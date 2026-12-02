@@ -35,6 +35,7 @@ Custom integration Home Assistant per controllare e configurare impianti **Termo
 - switch globale `Termogea Power` per accendere/spegnere tutto, con ripasso delle zone dopo la riaccensione (vedi sotto)
 - a impianto spento le zone non si accendono: comandi rifiutati prima di scrivere, accensioni esterne rimesse a riposo (vedi sotto)
 - supporto umidita zona (se registro disponibile)
+- **velocita ventola dei fancoil** (`fan_mode`), con rientro automatico su `auto` dopo un'ora (vedi sotto)
 - import legacy da YAML
 - servizio `termogea.read_registers` per la diagnostica (vedi sotto)
 
@@ -162,6 +163,28 @@ Quando la stagione attiva e `summer`, l'integrazione adatta automaticamente la l
 - i **setpoint estivi** hanno semantica di raffrescamento (comfort = piu fresco, riposo = piu alto) e sono separati da quelli invernali;
 - le **zone senza raffrescamento** (radianti non controllati, `supports_cooling = false`) vengono messe a riposo (OnOff off) e allineate al setpoint estivo neutro, senza mai ricevere un comando di freddo;
 - e attiva la **protezione anticondensa**: il setpoint effettivo non scende mai sotto il punto di rugiada (dew point, formula di Magnus) piu un margine configurabile, per evitare condensa sui pannelli radianti. Il dew point per zona e esposto come sensore dedicato.
+
+### Velocita ventola dei fancoil
+
+Le zone servite da fancoil espongono sull'entita `climate` le quattro velocita della centralina: `auto`, `low`, `medium`, `high` (cioe automatico e le velocita 1, 2, 3). Le zone radianti non le espongono affatto.
+
+**Il comando torna automatico da solo dopo un'ora.** Una velocita fissa e quasi sempre una scelta per il momento — c'e troppo rumore, o si vuole scaldare in fretta — e dimenticarla accesa significa tenere il fancoil al massimo per giorni. Allo scadere l'integrazione riscrive `auto` senza chiedere niente. Scegliere `auto` a mano annulla la scadenza.
+
+La scadenza e persistente: e salvata come data e ora nella configurazione della zona, non come un conto alla rovescia in memoria, quindi un riavvio di Home Assistant nel frattempo non la perde e il timer riparte da solo. L'attributo `fan_override_until` dell'entita dice quando scade, ed e assente sulle zone senza ventola.
+
+La durata e un'ora, la stessa dell'override di setpoint (`FAN_OVERRIDE_MINUTES` in `const.py`).
+
+**Come viene trovato il registro.** Questo registro non ha un nome nella configurazione della centralina, quindi non si puo' risolvere per nome come gli altri: si ricava dalla posizione, perche' ogni zona occupa dieci registri consecutivi su `mod 5` e la ventola sta a `+8` dall'inizio del blocco (`+7` dal registro OnOff). Dedurre un registro dalla posizione e un'inferenza, quindi all'avvio l'integrazione **legge prima** e mappa solo dove il valore letto e uno dei quattro ammessi (0, 10, 20, 30). Dove la centralina risponde `65535` la zona non ha la ventola, ed e la centralina stessa a dirlo. Dove risponde altro il registro resta non mappato e a log compare un warning.
+
+Se su un impianto diverso il registro stesse altrove, i campi `fan_mod` / `fan_reg` della scheda di mapping tecnico permettono di correggerlo a mano.
+
+| velocita | valore grezzo |
+|---|---|
+| automatico | `0` |
+| 1 | `10` |
+| 2 | `20` |
+| 3 | `30` |
+| zona senza ventola | `65535` |
 
 ### Comando stagione verso la centralina
 

@@ -126,6 +126,9 @@ def _parse_zone(zone_data: dict) -> ZoneDefinition:
         humidity_setpoint=_parse_register(
             zone_data.get("humidity_setpoint"), required=False
         ),
+        # Campo aggiunto dopo: assente nelle configurazioni gia' salvate, dove
+        # .get() lo lascia a None senza bisogno di una migrazione di versione.
+        fan_speed=_parse_register(zone_data.get("fan_speed"), required=False),
         people=[str(person) for person in zone_data.get("people", [])],
         presence_sensor=zone_data.get("presence_sensor"),
         is_common_area=bool(zone_data.get("is_common_area", False)),
@@ -135,6 +138,11 @@ def _parse_zone(zone_data: dict) -> ZoneDefinition:
         manual_override_until=(
             str(zone_data.get("manual_override_until")).strip()
             if zone_data.get("manual_override_until") not in (None, "")
+            else None
+        ),
+        fan_override_until=(
+            str(zone_data.get("fan_override_until")).strip()
+            if zone_data.get("fan_override_until") not in (None, "")
             else None
         ),
         custom_setpoints=bool(zone_data.get("custom_setpoints", False)),

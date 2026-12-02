@@ -112,6 +112,12 @@ class ZoneDefinition:
     season_register: RegisterDefinition | None = None
     # Registro setpoint umidita' per-zona (RW), usato per la deumidificazione.
     humidity_setpoint: RegisterDefinition | None = None
+    # Registro velocita' ventola per-zona, solo sui fancoil. Misurato sulla
+    # centralina reale il 2026-12-02: raw 0 = automatico, 10/20/30 = velocita'
+    # 1/2/3. Le zone senza ventola (radianti) leggono 65535 su questo registro:
+    # e' la centralina stessa a dire che il parametro non le riguarda, quindi
+    # non serve nessuna euristica sulle capacita' della zona per saperlo.
+    fan_speed: RegisterDefinition | None = None
     people: list[str] = field(default_factory=list)
     presence_sensor: str | None = None
     is_common_area: bool = False
@@ -119,6 +125,10 @@ class ZoneDefinition:
     manual_override_allowed: bool = True
     manual_override_temp: float | None = None
     manual_override_until: str | None = None
+    # Scadenza del comando manuale di ventola, ISO 8601. Separata da
+    # manual_override_until: le due cose scadono indipendentemente, e un
+    # cambio di setpoint non deve prolungare o azzerare la ventola.
+    fan_override_until: str | None = None
     custom_setpoints: bool = False
     custom_schedule: bool = False
     schedule_enabled: bool = True
@@ -184,6 +194,9 @@ class ZoneDefinition:
                 if self.humidity_setpoint is not None
                 else None
             ),
+            "fan_speed": (
+                self.fan_speed.as_dict() if self.fan_speed is not None else None
+            ),
             "people": list(self.people),
             "presence_sensor": self.presence_sensor,
             "is_common_area": self.is_common_area,
@@ -191,6 +204,7 @@ class ZoneDefinition:
             "manual_override_allowed": self.manual_override_allowed,
             "manual_override_temp": self.manual_override_temp,
             "manual_override_until": self.manual_override_until,
+            "fan_override_until": self.fan_override_until,
             "custom_setpoints": self.custom_setpoints,
             "custom_schedule": self.custom_schedule,
             "schedule_enabled": self.schedule_enabled,
@@ -229,6 +243,12 @@ class ZoneSnapshot:
     target_temperature: float | None
     hvac_mode: str | None
     status_value: int | None = None
+    # Valore grezzo del registro ventola: 0 automatico, 10/20/30 le velocita',
+    # 65535 quando la zona non ha ventola, None se non mappata o non letta.
+    # Resta grezzo di proposito: il confronto con i valori ammessi e la
+    # decisione di esporre o no il comando si fanno su questo numero, e una
+    # scala applicata qui renderebbe 65535 un 6553.5 senza senso.
+    fan_speed_raw: int | None = None
     raw_values: dict[str, int | None] = field(default_factory=dict)
     # Stagione operativa osservata per la zona ("winter"/"summer"), se nota.
     season: str | None = None
