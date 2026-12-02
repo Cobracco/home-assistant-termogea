@@ -65,6 +65,14 @@ class TermogeaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ZoneSnapshot
         # Vero mentre il task di rimessa a riposo e' in corso: serve solo a non
         # farne partire due insieme, non a saltare il rilevamento.
         self._rimessa_a_riposo_in_corso = False
+        # Valori scritti e spinti subito allo stato, in attesa che una lettura
+        # li confermi: (zone_id, campo) -> (valore, numero di sequenza).
+        # Servono perche' una lettura gia' in corso al momento della scrittura
+        # li sovrascriverebbe; vedi _riapplica_spinte.
+        self._spinte_in_attesa: dict[tuple[str, str], tuple[object, int]] = {}
+        # Cresce di uno a ogni spinta. Una lettura segna il valore che trova
+        # all'inizio e cosi' sa quali spinte sono arrivate mentre leggeva.
+        self._sequenza_spinte = 0
 
     def _collect_reads(self) -> list[tuple[str, str, RegisterDefinition]]:
         """Elenca tutte le letture registro del ciclo come (zone_id, campo, registro)."""
@@ -321,7 +329,66 @@ class TermogeaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ZoneSnapshot
         finally:
             self._rimessa_a_riposo_in_corso = False
 
+    def async_spingi_valore(self, zone_id: str, campo: str, valore: object) -> None:
+        """Allinea subito lo stato pubblicato a un valore appena scritto.
+
+        Aggiorna il campo sullo snapshot in memoria e ripubblica, senza
+        aspettare che la lettura successiva confermi: altrimenti chi ha appena
+        dato il comando vede ancora il valore vecchio, e lo ridarebbe.
+
+        La spinta viene anche registrata, perche' da sola non basta: vedi
+        _riapplica_spinte.
+        """
+        data = self.data
+        if not isinstance(data, dict):
+            return
+        istantanea = data.get(zone_id)
+        if istantanea is None:
+            return
+
+        setattr(istantanea, campo, valore)
+        self._sequenza_spinte += 1
+        self._spinte_in_attesa[(zone_id, campo)] = (valore, self._sequenza_spinte)
+        self.async_set_updated_data(dict(data))
+
+    def _riapplica_spinte(
+        self,
+        snapshots: dict[str, ZoneSnapshot],
+        sequenza_vista: int,
+    ) -> None:
+        """Rimette i valori spinti che questa lettura non poteva vedere.
+
+        DataUpdateCoordinator assegna i dati DOPO l'attesa, in una riga sola
+        (helpers/update_coordinator.py: `self.data = await
+        self._async_update_data()`), e non ha ne' lock ne' annullamento. Una
+        lettura partita prima di una scrittura la sovrascrive quindi comunque
+        quando termina, riportando a schermo il valore di prima: ne' la spinta
+        ne' async_set_updated_data possono fermarla.
+
+        Il numero di sequenza distingue i due casi. Una lettura segna all'inizio
+        la sequenza corrente; le spinte arrivate dopo quel segno non possono
+        essere nei valori che ha letto, e vanno rimesse.
+        """
+        for chiave, (valore, sequenza) in list(self._spinte_in_attesa.items()):
+            zone_id, campo = chiave
+            if sequenza <= sequenza_vista:
+                # Questa lettura e' partita dopo la spinta, cioe' ha interrogato
+                # la centralina a scrittura gia' avvenuta. Quel che riporta e'
+                # piu' fresco della spinta anche quando non coincide: nel
+                # frattempo qualcuno puo' aver cambiato la zona dal pannello, e
+                # insistere con il valore spinto nasconderebbe il suo comando.
+                del self._spinte_in_attesa[chiave]
+                continue
+
+            istantanea = snapshots.get(zone_id)
+            if istantanea is not None:
+                setattr(istantanea, campo, valore)
+
     async def _async_update_data(self) -> dict[str, ZoneSnapshot]:
+        # Da segnare prima di qualunque attesa: da qui in avanti una scrittura
+        # puo' arrivare mentre leggiamo, e i suoi valori non saranno in quel che
+        # stiamo per leggere.
+        sequenza_vista = self._sequenza_spinte
         try:
             try:
                 await self.client.async_check_thcontrol_status()
@@ -412,6 +479,8 @@ class TermogeaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ZoneSnapshot
                     season=self.observed_season,
                     dew_point=dew_point,
                 )
+
+            self._riapplica_spinte(snapshots, sequenza_vista)
 
             if not snapshots and isinstance(self.data, dict):
                 return self.data
