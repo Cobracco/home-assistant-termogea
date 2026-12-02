@@ -47,9 +47,16 @@ SERVICE_READ_REGISTERS = "read_registers"
 # Le decine sono la convenzione della centralina (divisore 10), la stessa del
 # registro stagione.
 #
-# Le chiavi sono le costanti FAN_* di Home Assistant, che valgono esattamente
-# queste stringhe: climate.py le importa e ci costruisce sopra l'elenco dei
-# modi, cosi' un disallineamento si vede subito invece di passare inosservato.
+# Le chiavi sono i quattro modi ventola di Home Assistant, cioe' i valori delle
+# sue costanti FAN_AUTO/FAN_LOW/FAN_MEDIUM/FAN_HIGH, verificati sul sorgente di
+# HA 2026.11.3. Qui sono scritti come stringhe invece di importare le costanti
+# apposta: importarle significherebbe tirare dentro il pacchetto climate di
+# Home Assistant a ogni import di questo modulo, che invece lo leggono anche il
+# flusso di configurazione e il coordinator.
+#
+# Il confronto con le costanti vere non e' pero' lasciato alla buona volonta':
+# climate.py, che il pacchetto climate ce l'ha gia' importato, lo fa davvero
+# all'avvio e scrive un errore a log se un giorno non corrispondessero piu'.
 FAN_SPEED_RAW_BY_MODE = {"auto": 0, "low": 10, "medium": 20, "high": 30}
 
 # La centralina scrive 65535 sul registro ventola delle zone che la ventola non
@@ -60,15 +67,34 @@ FAN_SPEED_NOT_APPLICABLE = 65535
 
 # Scarto dal registro OnOff della zona a quello della ventola. Ogni zona occupa
 # dieci registri consecutivi su mod 5: OnOff a +1 del blocco e ventola a +8,
-# quindi +7 dall'OnOff. Serve solo come default da proporre quando il registro
-# non e' ancora mappato: resta comunque modificabile dal flusso opzioni, e
-# nessuna scrittura parte senza la verifica di FAN_SPEED_RAW_BY_MODE.
+# quindi +7 dall'OnOff.
+#
+# Non e' un suggerimento: e' l'unico modo che l'integrazione ha di trovare
+# questo registro, perche' non ha un nome nella configurazione della centralina.
+# _backfill_fan_speed_registers lo applica da solo a ogni avvio, e dove la
+# lettura e' uno dei valori di FAN_SPEED_RAW_BY_MODE salva il registro come
+# ventola, scrivibile. Il controllo e' quella lettura, e non e' una prova:
+# anche 0 e' un valore ammesso, e 0 lo legge mezzo impianto. Su una centralina
+# con un altro layout va corretto a mano dal flusso opzioni (campi fan_mod e
+# fan_reg del mapping tecnico), tenendo presente che svuotarli non e'
+# definitivo: al riavvio il sondaggio ripassa su ogni zona senza ventola
+# mappata, e se la lettura e' ammessa la rimappa.
 FAN_SPEED_OFFSET_FROM_HVAC = 7
 
 # Quanto dura un comando manuale di ventola prima di tornare automatico. Un'ora,
 # la stessa durata dell'override di setpoint, per non avere due regole diverse
 # che l'utente deve tenere a mente.
 FAN_OVERRIDE_MINUTES = 60
+
+# Quando il rientro su automatico fallisce (centralina irraggiungibile, sessione
+# scaduta, riavvio della centralina) si riprova fra cinque minuti invece di
+# rinunciare: perdere il rientro in silenzio significa lasciare il fancoil alla
+# velocita' forzata finche' qualcuno non se ne accorge. Dopo
+# FAN_OVERRIDE_RETRY_MAX tentativi falliti si smette e si scrive un warning:
+# ritentare all'infinito su un registro che non accetta scritture terrebbe
+# occupata la centralina per sempre senza mai riuscire.
+FAN_OVERRIDE_RETRY_MINUTES = 5
+FAN_OVERRIDE_RETRY_MAX = 2
 
 # Tetto alla scansione di read_registers. Ogni richiesta HTTP copre
 # READ_BATCH_SIZE registri, quindi 256 sono 16 richieste alla centralina: tante

@@ -425,8 +425,12 @@ async def _backfill_fan_speed_registers(
     Dove risponde qualcos'altro il blocco non e' come ce lo aspettiamo e si
     lascia stare, con un warning invece che in silenzio.
 
-    Non distruttivo: tocca solo le zone dove fan_speed e' ancora None, quindi
-    una mappatura corretta a mano dal flusso opzioni non viene sovrascritta.
+    Non distruttivo verso una mappatura diversa: tocca solo le zone dove
+    fan_speed e' ancora None, quindi un registro corretto a mano dal flusso
+    opzioni resta dov'e' stato messo. Attenzione pero' a cosa questo NON
+    significa: svuotare fan_mod/fan_reg dal form non e' una scelta che dura,
+    perche' riporta fan_speed a None e al riavvio dopo il sondaggio ripassa
+    proprio di li'. Per spostare il registro lo si imposta, non lo si cancella.
     """
     candidati: list[tuple[ZoneDefinition, RegisterDefinition]] = []
     for zone in storage.config.zones:
@@ -438,8 +442,14 @@ async def _backfill_fan_speed_registers(
                 RegisterDefinition(
                     mod=zone.hvac_mode.mod,
                     reg=zone.hvac_mode.reg + FAN_SPEED_OFFSET_FROM_HVAC,
+                    # scale e precision non li usa nessuno: la ventola si legge
+                    # e si scrive sul grezzo. Sono gli stessi che produce
+                    # _build_register dal form, che per questi due campi non
+                    # chiede niente e usa i suoi default; tenerli uguali evita
+                    # che un salvataggio del mapping tecnico cambi il registro
+                    # senza cambiare niente di vero.
                     scale=1.0,
-                    precision=0,
+                    precision=1,
                 ),
             )
         )

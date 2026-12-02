@@ -174,9 +174,13 @@ La scadenza e persistente: e salvata come data e ora nella configurazione della 
 
 La durata e un'ora, la stessa dell'override di setpoint (`FAN_OVERRIDE_MINUTES` in `const.py`).
 
+Se la scrittura di rientro fallisce — centralina irraggiungibile, sessione scaduta, centralina in riavvio — la scadenza **non** viene cancellata: si riprova dopo cinque minuti, fino a due volte, e solo allora si rinuncia con un warning. Cancellarla al primo errore vorrebbe dire perdere il rientro in silenzio e lasciare il fancoil alla velocita forzata a tempo indeterminato, perche nient'altro nell'integrazione riscrive la ventola: il ciclo di lettura la legge soltanto. Il momento piu probabile per un errore e anche il peggiore, cioe subito dopo un riavvio con la centralina che si sta ancora svegliando.
+
+Un'eccezione da conoscere: il servizio `termogea.import_controller_config` (e l'import da YAML) **rimpiazzano in blocco** le zone con quelle rilette dalla centralina, e in quel passaggio `fan_override_until` si perde, come si perde l'override di setpoint. Il registro `fan_speed` si rimappa da solo al riavvio successivo, la scadenza no: se c'era una ventola forzata, resta forzata finche non la si rimette su `auto`.
+
 **Come viene trovato il registro.** Questo registro non ha un nome nella configurazione della centralina, quindi non si puo' risolvere per nome come gli altri: si ricava dalla posizione, perche' ogni zona occupa dieci registri consecutivi su `mod 5` e la ventola sta a `+8` dall'inizio del blocco (`+7` dal registro OnOff). Dedurre un registro dalla posizione e un'inferenza, quindi all'avvio l'integrazione **legge prima** e mappa solo dove il valore letto e uno dei quattro ammessi (0, 10, 20, 30). Dove la centralina risponde `65535` la zona non ha la ventola, ed e la centralina stessa a dirlo. Dove risponde altro il registro resta non mappato e a log compare un warning.
 
-Se su un impianto diverso il registro stesse altrove, i campi `fan_mod` / `fan_reg` della scheda di mapping tecnico permettono di correggerlo a mano.
+Se su un impianto diverso il registro stesse altrove, i campi `fan_mod` / `fan_reg` della scheda di mapping tecnico permettono di correggerlo a mano: un registro impostato li non viene piu toccato dal sondaggio. **Svuotarli invece non e una scelta che dura** — riporta la zona allo stato "non mappata", che e esattamente quello su cui il sondaggio ripassa al riavvio. Per spostare il registro lo si imposta, non lo si cancella.
 
 | velocita | valore grezzo |
 |---|---|

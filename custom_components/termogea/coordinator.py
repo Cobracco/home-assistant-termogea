@@ -98,8 +98,10 @@ class TermogeaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ZoneSnapshot
                 # Mappato solo dove il sondaggio all'avvio ha trovato una
                 # ventola, quindi qui si legge un registro per fancoil e niente
                 # sulle zone radianti. Il batch dev_cmd ne porta 16 per
-                # richiesta: sei zone in piu' non aggiungono nemmeno una
-                # richiesta HTTP al ciclo.
+                # richiesta, e le letture di tutte le zone si impacchettano
+                # insieme: a seconda di quanti registri sono mappati in totale,
+                # sei letture in piu' costano al massimo una richiesta HTTP in
+                # piu' per ciclo, spesso nessuna.
                 reads.append((zone.zone_id, _FIELD_FAN_SPEED, zone.fan_speed))
         return reads
 
