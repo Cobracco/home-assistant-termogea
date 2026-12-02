@@ -409,6 +409,24 @@ class TermogeaClimateEntity(CoordinatorEntity, ClimateEntity):
     # manual_override_until perche' le due cose devono scadere per conto loro:
     # cambiare il setpoint non deve prolungare la ventola, ne' viceversa.
 
+    def _push_fan_speed_to_state(self, raw: int) -> None:
+        """Allinea subito lo stato pubblicato al valore appena scritto.
+
+        Stesso espediente di async_set_temperature: si aggiorna lo snapshot in
+        memoria e lo si ripubblica, invece di aspettare che la prossima lettura
+        confermi. E' ottimistico per definizione, ma se la scrittura non fosse
+        andata a buon fine non saremmo arrivati fin qui, e la lettura
+        successiva correggerebbe comunque.
+        """
+        data = self.coordinator.data
+        if not isinstance(data, dict):
+            return
+        snapshot = data.get(self._zone_id)
+        if snapshot is None:
+            return
+        snapshot.fan_speed_raw = raw
+        self.coordinator.async_set_updated_data(dict(data))
+
     @staticmethod
     def _fan_override_until_from_zone(zone: ZoneDefinition):
         if not zone.fan_override_until:
@@ -529,6 +547,10 @@ class TermogeaClimateEntity(CoordinatorEntity, ClimateEntity):
         if zone.fan_override_until is not None:
             zone.fan_override_until = None
             await self._storage.async_upsert_zone(zone)
+        # Anche qui lo stato si allinea subito: altrimenti chi sta guardando il
+        # cruscotto allo scadere dell'ora vedrebbe ancora la velocita' vecchia
+        # per un pezzo, e penserebbe che il rientro non sia avvenuto.
+        self._push_fan_speed_to_state(FAN_SPEED_RAW_BY_MODE[FAN_AUTO])
         _LOGGER.debug(
             "Zona %s: ventola riportata su automatico alla scadenza",
             zone.zone_id,
@@ -592,6 +614,16 @@ class TermogeaClimateEntity(CoordinatorEntity, ClimateEntity):
         # Un comando dell'utente chiude la partita dei ritentativi: qualunque
         # rientro fallito prima riguardava una velocita' che non c'e' piu'.
         self._fan_return_attempts = 0
+
+        # Spinta immediata allo stato, come fa async_set_temperature qui sotto.
+        # Senza, l'entita' resta sul valore vecchio fino alla prossima lettura:
+        # async_request_refresh passa dal debouncer del coordinator, che ha un
+        # cooldown di dieci secondi, e due comandi ravvicinati cadono dentro
+        # quella finestra. Per il setpoint si noterebbe e basta; per la ventola
+        # no, perche' il modo d'uso e' proprio toccare piu' volte di fila per
+        # salire di velocita', e un'interfaccia che mostra ancora il valore
+        # precedente fa ripetere all'utente il comando che ha appena dato.
+        self._push_fan_speed_to_state(grezzo)
 
         if fan_mode == FAN_AUTO:
             # Automatico e' gia' lo stato di riposo: non c'e' niente da cui
