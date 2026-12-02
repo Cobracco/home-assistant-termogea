@@ -89,7 +89,24 @@ Quando la stagione attiva e `summer`, l'integrazione adatta automaticamente la l
 - le **zone senza raffrescamento** (radianti non controllati, `supports_cooling = false`) vengono messe a riposo (OnOff off) e allineate al setpoint estivo neutro, senza mai ricevere un comando di freddo;
 - e attiva la **protezione anticondensa**: il setpoint effettivo non scende mai sotto il punto di rugiada (dew point, formula di Magnus) piu un margine configurabile, per evitare condensa sui pannelli radianti. Il dew point per zona e esposto come sensore dedicato.
 
-La commutazione stagione dell'impianto resta gestita dalla centralina Termogea: l'integrazione **legge** la stagione e vi si adatta, senza forzarla via Modbus.
+### Comando stagione verso la centralina
+
+Quando la stagione e impostata **manualmente** su `winter` o `summer`, l'integrazione **scrive** la stagione sulla centralina, su tutte le zone configurate.
+
+In modalita `auto` la stagione non viene mai scritta: HA legge quella della centralina e vi si adatta. La scrittura e limitata all'override manuale proprio per questo — in `auto`, quando la stagione osservata non e ancora nota, la stagione attiva deriva dal mese di calendario, e scriverla significherebbe commutare l'impianto in base alla data invece che al suo stato reale.
+
+Il comando e il registro per-zona `ZoneN season` (nel catalogo Modbus `mod 5`, `reg 6 + (N-1)*10`, accesso `RW`), con i valori raw presi dalla configurazione della centralina: `THC_SEASON_REG_VAL_WINTER` e `THC_SEASON_REG_VAL_SUMMER` (tipicamente `0` = inverno, `10` = estate).
+
+Il registro globale `Season` (`mod 10`, `reg 99`) **non viene mai scritto**: il catalogo della centralina lo dichiara in sola lettura.
+
+Dettagli di comportamento:
+
+- la stagione viene scritta solo quando il valore desiderato e diverso da quello letto, per non sovraccaricare la centralina;
+- se la lettura del registro fallisce, la scrittura viene saltata (fail-safe);
+- la stagione viene scritta **prima** del setpoint, cosi la centralina interpreta il nuovo target nella stagione corretta;
+- le zone senza raffrescamento ricevono comunque la commutazione, ma restano **spente** in estate (`OnOff off`), quindi non partono mai in freddo.
+
+In modalita `auto` la stagione continua a essere letta dalla centralina e non viene forzata.
 
 ## Import legacy
 
