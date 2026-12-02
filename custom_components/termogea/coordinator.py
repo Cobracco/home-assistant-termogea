@@ -280,10 +280,13 @@ class TermogeaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ZoneSnapshot
                     )
                 except (TermogeaApiError, TimeoutError, OSError) as err:
                     # Non si rilancia: le zone successive vanno comunque rimesse
-                    # a riposo. Il timeout di aiohttp non e' un TermogeaApiError
-                    # -- api.py traduce solo ClientError -- e senza questa riga
-                    # uscirebbe dal task lasciando ferme tutte le zone dopo
-                    # questa.
+                    # a riposo, e un'eccezione qui le lascerebbe tutte ferme.
+                    #
+                    # TimeoutError e OSError sono ridondanti da quando api.py
+                    # traduce anche i timeout in TermogeaApiError, e si tengono
+                    # apposta: qui nessuno attende il task, quindi un'eccezione
+                    # che sfugga a questo punto non costa un errore ma zone
+                    # lasciate accese a impianto spento, in silenzio.
                     _LOGGER.warning(
                         "Zona %s accesa a impianto spento: non sono riuscito a "
                         "rimetterla a riposo (%s). Resta accesa finche' non la "

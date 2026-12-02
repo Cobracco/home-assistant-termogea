@@ -403,6 +403,26 @@ class TermogeaClient:
                     body = await response.text()
             except ClientError as err:
                 raise TermogeaApiError(f"Unable to reach Termogea host: {err}") from err
+            except TimeoutError as err:
+                # Il timeout totale di aiohttp solleva asyncio.TimeoutError (da
+                # Python 3.11 la TimeoutError builtin), che NON discende da
+                # ClientError. Senza questa riga uscirebbe come eccezione
+                # estranea all'integrazione, e ogni chiamante che filtra
+                # TermogeaApiError -- il coordinator, i servizi,
+                # async_setup_entry -- se la lascerebbe sfuggire. Una centralina
+                # che non risponde e' un problema di raggiungibilita' come gli
+                # altri: si traduce qui, una volta sola, invece che a ogni
+                # chiamata.
+                #
+                # Dopo ClientError e non prima: le eccezioni di aiohttp che sono
+                # anche TimeoutError (ServerTimeoutError, dal timeout di
+                # connessione) portano un messaggio proprio piu' preciso e
+                # restano al ramo sopra. Qui arriva solo la TimeoutError nuda,
+                # che non ha argomenti: il messaggio deve dire i secondi, o a
+                # log resterebbe una riga senza causa.
+                raise TermogeaApiError(
+                    f"Termogea host did not answer within {self._timeout}s"
+                ) from err
 
             if (
                 response.status == HTTPStatus.FOUND
@@ -439,6 +459,14 @@ class TermogeaClient:
                 text = await response.text()
         except ClientError as err:
             raise TermogeaApiError(f"HTTP request failed for {path}: {err}") from err
+        except TimeoutError as err:
+            # Vedi async_login: il timeout totale di aiohttp non e' un
+            # ClientError, e senza questa riga sfuggirebbe a ogni chiamante che
+            # filtra TermogeaApiError. Sta dopo ClientError perche' le eccezioni
+            # di aiohttp che sono anche TimeoutError hanno un messaggio proprio.
+            raise TermogeaApiError(
+                f"Termogea host did not answer within {self._timeout}s for {path}"
+            ) from err
 
         if (
             response.status in {HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN}
@@ -482,6 +510,14 @@ class TermogeaClient:
                 text = payload.decode(errors="ignore")
         except ClientError as err:
             raise TermogeaApiError(f"HTTP request failed for {path}: {err}") from err
+        except TimeoutError as err:
+            # Vedi async_login: il timeout totale di aiohttp non e' un
+            # ClientError, e senza questa riga sfuggirebbe a ogni chiamante che
+            # filtra TermogeaApiError. Sta dopo ClientError perche' le eccezioni
+            # di aiohttp che sono anche TimeoutError hanno un messaggio proprio.
+            raise TermogeaApiError(
+                f"Termogea host did not answer within {self._timeout}s for {path}"
+            ) from err
 
         if (
             response.status in {HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN}

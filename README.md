@@ -217,6 +217,7 @@ Risolti nelle ultime iterazioni:
 - validazione live del registro umidita durante l'import da controller: un registro che legge valori implausibili viene scartato invece di avvelenare il mapping
 - ciclo di aggiornamento in batch: tutte le letture registro di un ciclo in poche richieste `dev_cmd` multiple invece di ~1 richiesta HTTP per registro (elimina i warning "Update of climate.X is taking over 10 seconds")
 - controller irraggiungibile a integrazione avviata: le entita diventano `unavailable` invece di congelare per sempre gli ultimi valori noti
+- centralina che accetta la connessione ma non risponde: il timeout HTTP diventa un errore dell'integrazione come ogni altro problema di raggiungibilita, invece di sfuggire a chi lo gestisce. Una lettura in batch andata in timeout ripiega sulle letture singole, un controllo di stato lento non butta via il ciclo, e un timeout all'avvio fa ritentare il setup (`ConfigEntryNotReady`) invece di farlo fallire
 - raffrescamento estivo con modalita `climate` cool/heat dinamica, direzione domanda invertita e protezione anticondensa (dew point)
 - stagione letta dai registri di zona affidabili in modalita `auto` (evita lo sfarfallio del registro globale non stabile)
 - allineamento del setpoint alla stagione anche per le zone a riposo (elimina i target invernali residui in estate)
