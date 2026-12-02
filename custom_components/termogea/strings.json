@@ -268,5 +268,10 @@
       "duplicate_schedule": "A schedule with this ID already exists.",
       "invalid_zone": "Zone ID is invalid."
     }
+  },
+  "exceptions": {
+    "plant_off_zone_on": {
+      "message": "Termogea Power is off: switch the plant on before turning a zone on."
+    }
   }
 }

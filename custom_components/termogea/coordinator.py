@@ -4,9 +4,13 @@ from __future__ import annotations
 
 from datetime import timedelta
 import logging
+from typing import TYPE_CHECKING
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+
+if TYPE_CHECKING:
+    from .storage_manager import TermogeaStorageManager
 
 from .api import TermogeaApiError, TermogeaClient, normalize_humidity_reading
 from .const import (
@@ -36,6 +40,7 @@ class TermogeaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ZoneSnapshot
         client: TermogeaClient,
         zones: list[ZoneDefinition],
         scan_interval: int,
+        storage: TermogeaStorageManager,
     ) -> None:
         super().__init__(
             hass,
@@ -45,11 +50,20 @@ class TermogeaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ZoneSnapshot
         )
         self.client = client
         self.zones = zones
+        self._storage = storage
         # Stagione operativa osservata dai registri season per-zona (caldo/freddo).
         # None finche' non e' stata letta almeno una volta.
         self.observed_season: str | None = None
         # Zone gia' segnalate per letture umidita' implausibili (warn-once).
         self._implausible_humidity_warned: set[str] = set()
+        # Zone viste accendersi a impianto spento e non ancora rimesse a riposo.
+        # Il rilevamento riempie sempre questo insieme, anche mentre il task sta
+        # gia' scrivendo: altrimenti una zona accesa durante la scrittura andrebbe
+        # persa, perche' al ciclo dopo non sarebbe piu' una transizione.
+        self._da_rimettere_a_riposo: set[str] = set()
+        # Vero mentre il task di rimessa a riposo e' in corso: serve solo a non
+        # farne partire due insieme, non a saltare il rilevamento.
+        self._rimessa_a_riposo_in_corso = False
 
     def _collect_reads(self) -> list[tuple[str, str, RegisterDefinition]]:
         """Elenca tutte le letture registro del ciclo come (zone_id, campo, registro)."""
@@ -193,6 +207,107 @@ class TermogeaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ZoneSnapshot
             self._implausible_humidity_warned.discard(zone.zone_id)
         return normalized
 
+    def _zone_accese_a_impianto_spento(
+        self,
+        snapshots: dict[str, ZoneSnapshot],
+    ) -> set[str]:
+        """Zone appena passate da off ad accese mentre l'impianto e' spento.
+
+        Il gate in climate.async_set_hvac_mode rifiuta l'accensione prima di
+        scrivere, ma copre solo i comandi che passano da Home Assistant. Una zona
+        accesa dal pannello della centralina, dall'app del costruttore o da un
+        altro client Modbus non passa di li': la si vede solo rileggendo i
+        registri, ed e' quello che fa questo controllo.
+
+        Si guarda la TRANSIZIONE off -> acceso, non lo stato: e' lo stesso
+        criterio dell'automazione che questo codice sostituisce. Cosi' una
+        scrittura che la centralina ignorasse non verrebbe ritentata a ogni
+        ciclo all'infinito, e una zona gia' accesa all'avvio di Home Assistant
+        (nessuno stato precedente con cui confrontarla) non viene toccata.
+        """
+        if self._storage.config.global_config.global_enabled:
+            return set()
+        if not isinstance(self.data, dict):
+            return set()
+
+        accese: set[str] = set()
+        for zone in self.zones:
+            precedente = self.data.get(zone.zone_id)
+            attuale = snapshots.get(zone.zone_id)
+            if precedente is None or attuale is None:
+                continue
+            if precedente.hvac_mode == "off" and attuale.hvac_mode == "heat":
+                accese.add(zone.zone_id)
+        return accese
+
+    async def _async_rimetti_a_riposo(self) -> None:
+        """Riscrive OnOff off sulle zone viste accendersi a impianto spento.
+
+        Svuota _da_rimettere_a_riposo man mano, cosi' prende anche le zone che il
+        rilevamento ci aggiunge mentre questo task sta gia' scrivendo.
+
+        E' un rimedio best-effort, non una garanzia: una zona la cui scrittura
+        fallisce esce comunque dall'insieme e non viene ritentata. Ritentarla
+        significherebbe riscrivere a ogni ciclo di lettura finche' la centralina
+        non obbedisce, cioe' potenzialmente per sempre. Resta il warning a log,
+        ed e' lo stesso limite che aveva l'automazione sostituita.
+        """
+        try:
+            while self._da_rimettere_a_riposo:
+                if self._storage.config.global_config.global_enabled:
+                    # Impianto riacceso mentre scrivevamo: adesso le zone accese
+                    # ci stanno, e spegnerle sarebbe il contrario di quel che
+                    # serve. La policy pensera' lei a metterle a posto.
+                    self._da_rimettere_a_riposo.clear()
+                    return
+
+                zone_id = self._da_rimettere_a_riposo.pop()
+                zone = next(
+                    (z for z in self.zones if z.zone_id == zone_id),
+                    None,
+                )
+                if (
+                    zone is None
+                    or zone.hvac_mode is None
+                    or zone.hvac_mode.off_value is None
+                ):
+                    continue
+
+                try:
+                    await self.client.async_write_register_value(
+                        zone.hvac_mode,
+                        zone.hvac_mode.off_value,
+                    )
+                except (TermogeaApiError, TimeoutError, OSError) as err:
+                    # Non si rilancia: le zone successive vanno comunque rimesse
+                    # a riposo. Il timeout di aiohttp non e' un TermogeaApiError
+                    # -- api.py traduce solo ClientError -- e senza questa riga
+                    # uscirebbe dal task lasciando ferme tutte le zone dopo
+                    # questa.
+                    _LOGGER.warning(
+                        "Zona %s accesa a impianto spento: non sono riuscito a "
+                        "rimetterla a riposo (%s). Resta accesa finche' non la "
+                        "spegne qualcuno o non riparte la policy",
+                        zone_id,
+                        err,
+                    )
+                else:
+                    _LOGGER.warning(
+                        "Zona %s accesa a impianto spento da un comando esterno "
+                        "a Home Assistant: rimessa a riposo",
+                        zone_id,
+                    )
+        except Exception:  # noqa: BLE001
+            # Nessuno attende questo task: un'eccezione non catturata finirebbe
+            # come "Task exception was never retrieved", senza dire quale zona
+            # e' rimasta accesa a impianto spento.
+            _LOGGER.exception(
+                "Termogea: errore rimettendo a riposo le zone accese a impianto "
+                "spento; possono essere rimaste accese"
+            )
+        finally:
+            self._rimessa_a_riposo_in_corso = False
+
     async def _async_update_data(self) -> dict[str, ZoneSnapshot]:
         try:
             try:
@@ -277,6 +392,20 @@ class TermogeaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ZoneSnapshot
 
             if not snapshots and isinstance(self.data, dict):
                 return self.data
+
+            # Il rilevamento gira sempre, anche con un task gia' in corso: una
+            # zona accesa proprio mentre si scrive sarebbe altrimenti persa, dato
+            # che al ciclo seguente non sarebbe piu' una transizione off -> heat.
+            self._da_rimettere_a_riposo |= self._zone_accese_a_impianto_spento(
+                snapshots
+            )
+            # Le scritture vanno fuori dal ciclo di lettura: un errore li' non
+            # deve far fallire l'aggiornamento, e il ciclo non deve aspettare i
+            # ~2 secondi per zona che costa una scrittura sulla centralina.
+            if self._da_rimettere_a_riposo and not self._rimessa_a_riposo_in_corso:
+                self._rimessa_a_riposo_in_corso = True
+                self.hass.async_create_task(self._async_rimetti_a_riposo())
+
             return snapshots
         except TermogeaApiError as err:
             raise UpdateFailed(str(err)) from err

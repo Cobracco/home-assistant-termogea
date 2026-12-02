@@ -13,6 +13,7 @@ from homeassistant.components.climate.const import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfTemperature
 from homeassistant.core import callback
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -373,6 +374,36 @@ class TermogeaClimateEntity(CoordinatorEntity, ClimateEntity):
             and not zone.supports_cooling
         ):
             return
+
+        # Impianto spento: accendere una zona scriverebbe davvero il registro
+        # OnOff, e la centralina comincerebbe a chiedere caldo a impianto spento
+        # finche' qualcuno non richiama la policy -- che non gira a ogni ciclo di
+        # lettura, ma solo quando viene invocata. Si rifiuta PRIMA di scrivere.
+        #
+        # Si legge global_enabled, lo stesso valore che mostra
+        # switch.termogea_power, e non il policy_reason della zona: in policy.py
+        # 'zone_disabled' e' valutato prima di 'global_disabled', quindi una zona
+        # esclusa in configurazione avrebbe reason 'zone_disabled' anche a
+        # impianto spento e sfuggirebbe al controllo.
+        #
+        # Vale solo per l'accensione: spegnere una zona resta sempre permesso, a
+        # impianto acceso come a impianto spento. Sta dopo il gate
+        # cooling_not_supported di proposito: una zona che non raffresca non
+        # raffreddera' comunque, e dirlo subito evita all'utente di accendere
+        # l'impianto per poi scoprire che quel comando non si poteva dare.
+        #
+        # Un'eccezione e non un return silenzioso: cosi' chi tocca il termostato
+        # vede il motivo, invece di un comando che non fa nulla.
+        # ServiceValidationError (e non HomeAssistantError) perche' e' uno stato
+        # non valido per quel comando, non un guasto: non lascia traceback a log.
+        if (
+            hvac_mode in (HVACMode.HEAT, HVACMode.COOL)
+            and not self._storage.config.global_config.global_enabled
+        ):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="plant_off_zone_on",
+            )
 
         # Il registro OnOff e' unico per caldo e freddo: sia HEAT che COOL
         # accendono la zona (heat_value), OFF la spegne (off_value). La stagione

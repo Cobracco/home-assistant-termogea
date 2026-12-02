@@ -347,5 +347,10 @@
       "duplicate_schedule": "Esiste gia una fascia oraria con questo ID.",
       "invalid_zone": "ID zona non valido."
     }
+  },
+  "exceptions": {
+    "plant_off_zone_on": {
+      "message": "Impianto spento: accendi Termogea Power prima di accendere la zona."
+    }
   }
 }

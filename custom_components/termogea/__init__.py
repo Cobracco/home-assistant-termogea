@@ -1019,7 +1019,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except TermogeaApiError as err:
         raise ConfigEntryNotReady(str(err)) from err
 
-    coordinator = TermogeaDataUpdateCoordinator(hass, client, storage.config.zones, scan_interval)
+    coordinator = TermogeaDataUpdateCoordinator(
+        hass, client, storage.config.zones, scan_interval, storage
+    )
     coordinator.config_entry = entry
     await coordinator.async_config_entry_first_refresh()
 

@@ -33,6 +33,7 @@ Custom integration Home Assistant per controllare e configurare impianti **Termo
 - sensore `dew point` per zona
 - sensori di policy per debug e dashboard
 - switch globale `Termogea Power` per accendere/spegnere tutto, con ripasso delle zone dopo la riaccensione (vedi sotto)
+- a impianto spento le zone non si accendono: comandi rifiutati prima di scrivere, accensioni esterne rimesse a riposo (vedi sotto)
 - supporto umidita zona (se registro disponibile)
 - import legacy da YAML
 
@@ -49,6 +50,26 @@ se l'impianto viene rispento, e non fanno nulla se nel frattempo e' tornato spen
 
 Se la tua centralina impiega piu' tempo ad avviarsi, i due ritardi vanno allungati: tienili distanti
 fra loro almeno quanto dura un giro completo, circa due secondi per zona.
+
+### Le zone non si accendono a impianto spento
+
+Con `switch.termogea_power` spento, accendere una zona faceva scrivere davvero il registro OnOff: la
+centralina cominciava a chiedere caldo a impianto spento, e ci restava finche' qualcuno non
+richiamava la policy — che non gira a ogni ciclo di lettura, ma solo quando viene invocata.
+
+Il blocco e' in due pezzi, perche' una zona si puo' accendere per due strade diverse:
+
+- **dai comandi di Home Assistant** (card, `climate.set_hvac_mode`, `climate.turn_on`, comandi
+  vocali): `async_set_hvac_mode` li rifiuta **prima** di scrivere, con un errore che spiega il
+  motivo. Spegnere una zona resta sempre permesso, a impianto acceso come a impianto spento;
+- **da fuori Home Assistant** (pannello della centralina, app del costruttore, altro client Modbus):
+  il coordinator se ne accorge rileggendo i registri. Quando vede una zona passare da spenta ad
+  accesa mentre l'impianto e' spento, la rimette a riposo e lo scrive nel log.
+
+Il secondo pezzo e' un rimedio **best-effort**: guarda la transizione, non lo stato, e se la
+scrittura fallisce non ritenta (ritentare vorrebbe dire riscrivere a ogni ciclo finche' la centralina
+non obbedisce). Nel log resta un `warning` con la zona che e' rimasta accesa. Una zona gia' accesa
+quando Home Assistant parte non viene toccata: non c'e' uno stato precedente con cui confrontarla.
 
 ## Installazione manuale
 
