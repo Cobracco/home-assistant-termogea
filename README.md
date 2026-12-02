@@ -32,9 +32,23 @@ Custom integration Home Assistant per controllare e configurare impianti **Termo
 - **protezione anticondensa**: setpoint mantenuto sopra il punto di rugiada (dew point) calcolato da temperatura e umidita di zona
 - sensore `dew point` per zona
 - sensori di policy per debug e dashboard
-- switch globale `Termogea Power` per accendere/spegnere tutto
+- switch globale `Termogea Power` per accendere/spegnere tutto, con ripasso delle zone dopo la riaccensione (vedi sotto)
 - supporto umidita zona (se registro disponibile)
 - import legacy da YAML
+
+### Il ripasso dopo la riaccensione
+
+Riaccendendo `switch.termogea_power` l'integrazione riapplica subito la policy a tutte le zone, ma
+la centralina, completando la propria sequenza di avvio, rimette gli OnOff di zona a riposo circa
+dodici secondi dopo: le zone resterebbero ferme a impianto acceso, con i setpoint giusti e nessun
+errore nel log.
+
+Per questo dopo ogni riaccensione la policy viene **riapplicata altre due volte**, a 20 e 60 secondi
+(`ZONE_REASSERT_DELAYS` in `switch.py`), quando la centralina si e' assestata. I ripassi si annullano
+se l'impianto viene rispento, e non fanno nulla se nel frattempo e' tornato spento per altra via.
+
+Se la tua centralina impiega piu' tempo ad avviarsi, i due ritardi vanno allungati: tienili distanti
+fra loro almeno quanto dura un giro completo, circa due secondi per zona.
 
 ## Installazione manuale
 
