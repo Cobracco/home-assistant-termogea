@@ -43,3 +43,39 @@ set_zone_enabled:
       required: true
       description: True to enable the zone, false to disable it (safety/off target).
       example: false
+
+read_registers:
+  name: Read registers
+  description: >-
+    Read raw register values from the Termogea controller for diagnostics, and
+    list the registers already mapped to zones. Read-only: it never writes.
+    Call it with no fields to get the mapping alone.
+  fields:
+    mod:
+      name: Module
+      description: Modbus module to scan. Omit to get only the current zone mapping.
+      example: 5
+      selector:
+        number:
+          min: 0
+          max: 255
+          mode: box
+    start:
+      name: First register
+      description: First register of the scan. Required together with the module.
+      example: 0
+      selector:
+        number:
+          min: 0
+          max: 65535
+          mode: box
+    count:
+      name: How many
+      description: How many consecutive registers to read, at most 256.
+      default: 16
+      example: 128
+      selector:
+        number:
+          min: 1
+          max: 256
+          mode: box

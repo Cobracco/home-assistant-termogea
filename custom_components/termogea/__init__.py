@@ -9,7 +9,13 @@ from ipaddress import ip_address
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
-from homeassistant.core import HomeAssistant, ServiceCall, callback
+from homeassistant.core import (
+    HomeAssistant,
+    ServiceCall,
+    ServiceResponse,
+    SupportsResponse,
+    callback,
+)
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers import device_registry as dr
@@ -17,6 +23,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
 
 from .api import (
+    READ_BATCH_SIZE,
     TermogeaApiError,
     TermogeaAuthError,
     TermogeaClient,
@@ -35,6 +42,7 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_ZONE_MAP_PATH,
     DOMAIN,
+    MAX_REGISTER_SCAN,
     PLATFORMS,
     SEASON_MODE_SUMMER,
     SEASON_MODE_WINTER,
@@ -43,6 +51,7 @@ from .const import (
     SERVICE_FORCE_RELOGIN,
     SERVICE_IMPORT_CONTROLLER_CONFIG,
     SERVICE_IMPORT_LEGACY_YAML,
+    SERVICE_READ_REGISTERS,
     SERVICE_SET_ZONE_ENABLED,
 )
 from .coordinator import TermogeaDataUpdateCoordinator
@@ -873,6 +882,107 @@ async def async_setup(hass: HomeAssistant, _config: dict) -> bool:
             return
         raise HomeAssistantError(f"Unknown Termogea zone_id: {zone_id}")
 
+    async def _read_registers_service(call: ServiceCall) -> ServiceResponse:
+        """Legge registri grezzi dalla centralina. Diagnostica, sola lettura.
+
+        Serve a scoprire su quale registro vive una grandezza che l'integrazione
+        non mappa ancora: si fotografa un intervallo, si cambia la grandezza sul
+        pannello della centralina, si rifotografa e si guarda cosa e' cambiato.
+        Senza questo l'unica strada sarebbe autenticarsi a mano sulla centralina,
+        perche' /api/command.php risponde 401 senza sessione PHP.
+
+        Chiamato senza argomenti restituisce solo la mappatura gia' nota: e' il
+        punto di partenza per sapere quali mod/reg sono gia' presi e dove
+        cercare quelli liberi.
+
+        Non scrive nessun registro, mai.
+        """
+        mod = call.data.get("mod")
+        start = call.data.get("start")
+        count = call.data.get("count", READ_BATCH_SIZE)
+
+        campi_registro = (
+            "current_temperature",
+            "current_humidity",
+            "target_temperature",
+            "hvac_mode",
+            "status_register",
+            "season_register",
+            "humidity_setpoint",
+        )
+
+        risposta: ServiceResponse = {"mapping": [], "registers": []}
+
+        for entry_data in hass.data[DOMAIN].values():
+            client: TermogeaClient = entry_data[DATA_CLIENT]
+            storage: TermogeaStorageManager = entry_data[DATA_STORAGE]
+
+            for zone in storage.config.zones:
+                for campo in campi_registro:
+                    definizione = getattr(zone, campo, None)
+                    if definizione is None:
+                        continue
+                    risposta["mapping"].append(
+                        {
+                            "zone_id": zone.zone_id,
+                            "name": zone.name,
+                            "field": campo,
+                            "mod": definizione.mod,
+                            "reg": definizione.reg,
+                            "scale": definizione.scale,
+                        }
+                    )
+
+            if mod is None or start is None:
+                continue
+
+            fine = start + min(count, MAX_REGISTER_SCAN)
+            for inizio_blocco in range(start, fine, READ_BATCH_SIZE):
+                blocco = [
+                    # scale=1.0 di proposito: qui si vuole il valore grezzo, non
+                    # una grandezza interpretata. Di un registro sconosciuto non
+                    # si sa la scala, e applicarne una inventata nasconderebbe
+                    # proprio il dato che si sta cercando.
+                    RegisterDefinition(mod=mod, reg=reg, scale=1.0, precision=0)
+                    for reg in range(
+                        inizio_blocco, min(inizio_blocco + READ_BATCH_SIZE, fine)
+                    )
+                ]
+                try:
+                    valori = await client.async_read_registers(blocco)
+                except (TermogeaApiError, TimeoutError, OSError) as err:
+                    # Un solo registro inesistente puo' far fallire tutto il
+                    # blocco: si ripiega sulle letture singole, altrimenti una
+                    # lacuna nasconderebbe i quindici registri che le stanno
+                    # intorno -- proprio quelli che stiamo cercando.
+                    _LOGGER.debug(
+                        "Termogea: blocco mod=%s reg=%s fallito (%s), "
+                        "ripiego sulle letture singole",
+                        mod,
+                        inizio_blocco,
+                        err,
+                    )
+                    for definizione in blocco:
+                        try:
+                            grezzo, _ = await client.async_read_register(definizione)
+                        except (TermogeaApiError, TimeoutError, OSError):
+                            risposta["registers"].append(
+                                {"mod": mod, "reg": definizione.reg, "raw": None,
+                                 "error": True}
+                            )
+                        else:
+                            risposta["registers"].append(
+                                {"mod": mod, "reg": definizione.reg, "raw": grezzo}
+                            )
+                    continue
+
+                for definizione, (grezzo, _) in zip(blocco, valori):
+                    risposta["registers"].append(
+                        {"mod": mod, "reg": definizione.reg, "raw": grezzo}
+                    )
+
+        return risposta
+
     if not hass.services.has_service(DOMAIN, SERVICE_IMPORT_LEGACY_YAML):
         hass.services.async_register(
             DOMAIN,
@@ -907,6 +1017,24 @@ async def async_setup(hass: HomeAssistant, _config: dict) -> bool:
                     vol.Required(ATTR_ENABLED): bool,
                 }
             ),
+        )
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_READ_REGISTERS,
+            _read_registers_service,
+            schema=vol.Schema(
+                {
+                    vol.Optional("mod"): vol.All(vol.Coerce(int), vol.Range(min=0)),
+                    vol.Optional("start"): vol.All(vol.Coerce(int), vol.Range(min=0)),
+                    vol.Optional("count", default=READ_BATCH_SIZE): vol.All(
+                        vol.Coerce(int), vol.Range(min=1, max=MAX_REGISTER_SCAN)
+                    ),
+                }
+            ),
+            # ONLY e non OPTIONAL: questo servizio esiste per il valore che
+            # restituisce, e non ha nessun effetto collaterale da invocare
+            # senza raccoglierlo.
+            supports_response=SupportsResponse.ONLY,
         )
 
     return True
