@@ -51,6 +51,13 @@ from .policy import conditioning_is_cooling, evaluate_zone_policy, resolve_activ
 from .storage_manager import TermogeaStorageManager
 from .zone_map import ZoneMapError
 
+# panel e websocket_api NON si importano qui: sono gli unici moduli che toccano
+# API del frontend di Home Assistant, quelle che cambiano piu' spesso. Un
+# ImportError a livello di modulo impedirebbe il caricamento dell'INTERA
+# integrazione, lasciando la casa senza controllo del riscaldamento per un
+# pannello di configurazione. Si importano dentro async_setup_entry, dove
+# l'errore viene intercettato e l'impianto continua a funzionare.
+
 _LOGGER = logging.getLogger(__name__)
 ENTRY_POLICY_LISTENER_UNSUB = "policy_listener_unsub"
 
@@ -1061,6 +1068,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     _sync_zone_device_names(hass, entry, storage.config.zones)
     _sync_controller_device_name(hass, entry)
     _ensure_global_power_switch_enabled(hass, entry)
+
+    # Pannello grafico: comandi websocket e voce nella barra laterale. Si
+    # registrano qui, cosi' il pannello compare solo quando c'e' un impianto
+    # configurato; entrambe le funzioni sono idempotenti fra piu' entry.
+    # Un errore qui non deve impedire il funzionamento dell'integrazione: le
+    # entita' e i servizi restano validi anche senza pannello.
+    try:
+        from .panel import async_register_panel
+        from .websocket_api import async_register_websocket_api
+
+        async_register_websocket_api(hass)
+        await async_register_panel(hass)
+    except Exception:  # noqa: BLE001
+        _LOGGER.exception(
+            "Termogea: registrazione del pannello di configurazione fallita; "
+            "l'integrazione resta utilizzabile dalle opzioni"
+        )
+
     return True
 
 
@@ -1074,3 +1099,21 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             unsub()
         hass.data[DOMAIN].pop(entry.entry_id, None)
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Drop the sidebar panel when the last Termogea entry is removed.
+
+    Si usa questo hook e non async_unload_entry perche' quest'ultimo viene
+    chiamato anche a ogni reload: la voce sparirebbe e ricomparirebbe ogni
+    volta. async_remove_entry scatta solo alla rimozione definitiva.
+    """
+    if hass.data.get(DOMAIN):
+        # Restano altri impianti configurati: il pannello serve ancora.
+        return
+    try:
+        from .panel import async_unregister_panel
+
+        async_unregister_panel(hass)
+    except Exception:  # noqa: BLE001
+        _LOGGER.exception("Termogea: rimozione del pannello fallita")

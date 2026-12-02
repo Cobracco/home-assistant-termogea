@@ -94,6 +94,32 @@ class TermogeaStorageManager:
             self._config.zones.append(zone)
         await self.async_save()
 
+    async def async_upsert_zones(self, zones: list[ZoneDefinition]) -> None:
+        """Create or update several zones with a single save.
+
+        async_upsert_zone scrive su disco a ogni chiamata: applicare la stessa
+        modifica a 12 zone significherebbe 12 salvataggi. Qui si aggiorna
+        l'intera lista in memoria e si salva una volta sola, cosi' una modifica
+        multi-zona non puo' restare scritta a meta'.
+        """
+        pending = {zone.zone_id: zone for zone in zones}
+        if not pending:
+            return
+        for index, current in enumerate(self._config.zones):
+            replacement = pending.pop(current.zone_id, None)
+            if replacement is not None:
+                self._config.zones[index] = replacement
+        # Le zone non ancora presenti vengono aggiunte in coda, nell'ordine
+        # in cui sono state ricevute.
+        for zone in zones:
+            replacement = pending.pop(zone.zone_id, None)
+            if replacement is not None:
+                # Si aggiunge il valore estratto, non l'oggetto iterato: con
+                # due voci dello stesso zone_id vince cosi' l'ultima, come gia'
+                # avviene per le zone esistenti.
+                self._config.zones.append(replacement)
+        await self.async_save()
+
     async def async_delete_zone(self, zone_id: str) -> None:
         """Delete a zone."""
         self._config.zones = [zone for zone in self._config.zones if zone.zone_id != zone_id]
