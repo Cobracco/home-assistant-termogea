@@ -36,6 +36,8 @@ from .const import (
     DEFAULT_ZONE_MAP_PATH,
     DOMAIN,
     PLATFORMS,
+    SEASON_MODE_SUMMER,
+    SEASON_MODE_WINTER,
     SERVICE_APPLY_ALL_ZONE_POLICIES,
     SERVICE_APPLY_ZONE_POLICY,
     SERVICE_FORCE_RELOGIN,
@@ -687,6 +689,58 @@ async def async_setup(hass: HomeAssistant, _config: dict) -> bool:
             if imported:
                 await hass.config_entries.async_reload(entry_id)
 
+    async def _sync_zone_season_register(
+        client: TermogeaClient,
+        zone: ZoneDefinition,
+        cooling: bool,
+    ) -> None:
+        """Allinea il registro stagione per-zona alla stagione operativa.
+
+        Sulla centralina il comando stagione e' il registro per-zona
+        'ZoneN season' (RW, raw 0 = inverno / 10 = estate). Il registro globale
+        'Season' (10/99) e' dichiarato in sola lettura nel catalogo Modbus e
+        non viene mai scritto.
+
+        La scrittura avviene solo se il valore desiderato e' diverso da quello
+        letto, per non floodare la centralina. Se la lettura fallisce si salta
+        la scrittura (fail-safe: meglio nessun comando che un comando al buio).
+
+        Anche l'errore in scrittura e' assorbito: questa chiamata precede le
+        scritture di sicurezza di _apply_policy (setpoint e OnOff off), e una
+        eccezione qui le salterebbe, lasciando la zona commutata ma non messa
+        in sicurezza. In _apply_all_zone_policies il ciclo non e' protetto, per
+        cui l'eccezione fermerebbe anche tutte le zone successive.
+        """
+        season_register = zone.season_register
+        if season_register is None:
+            return
+        desired = (
+            season_register.summer_value
+            if cooling
+            else season_register.winter_value
+        )
+        if desired is None:
+            return
+        try:
+            current_raw, _value = await client.async_read_register(season_register)
+        except TermogeaApiError as err:
+            _LOGGER.warning(
+                "Zone %s season register read failed, skipping season write: %s",
+                zone.zone_id,
+                err,
+            )
+            return
+        if current_raw == desired:
+            return
+        try:
+            await client.async_write_register_value(season_register, desired)
+        except TermogeaApiError as err:
+            _LOGGER.warning(
+                "Zone %s season register write failed: %s",
+                zone.zone_id,
+                err,
+            )
+
     async def _apply_policy(zone: ZoneDefinition, entry_data: dict) -> None:
         coordinator: TermogeaDataUpdateCoordinator = entry_data[DATA_COORDINATOR]
         client: TermogeaClient = entry_data[DATA_CLIENT]
@@ -715,12 +769,38 @@ async def async_setup(hass: HomeAssistant, _config: dict) -> bool:
         # non controllati). La decision ha gia' reason 'cooling_not_supported'.
         cooling_not_supported = cooling and not zone.supports_cooling
 
-        # Stagione in SOLA LETTURA: HA NON scrive mai i registri stagione della
-        # centralina (ne' globale ne' per-zona). La stagione operativa viene letta
-        # dal registro globale e usata solo per adattare la logica HA (direzione
-        # della domanda, setpoint estivi/invernali, dew point). In questo modo HA
-        # non puo' commutare l'impianto estate/inverno. Le zone senza raffrescamento
-        # in estate si gestiscono solo con OnOff off (cooling_not_supported).
+        # HA comanda la stagione dell'impianto, ma SOLO con override manuale
+        # (season_mode winter/summer). In 'auto' HA segue la centralina e non la
+        # forza: li' una scrittura sarebbe nel migliore dei casi inutile (si
+        # riscriverebbe la stagione appena letta) e nel peggiore dannosa, perche'
+        # quando la stagione osservata non e' ancora nota resolve_active_season
+        # ricade sul mese di calendario e si commuterebbe l'impianto in base alla
+        # data, contro la stagione reale della centralina.
+        season_forced = (settings.season_mode or "").lower() in {
+            SEASON_MODE_WINTER,
+            SEASON_MODE_SUMMER,
+        }
+
+        # Ordine delle scritture: le zone che in estate non raffrescano vanno
+        # spente PRIMA di commutare la stagione. Scrivendo prima la stagione
+        # resterebbe una finestra -- o uno stato permanente, se una scrittura
+        # successiva fallisce -- con la zona in estate, ancora accesa e con il
+        # setpoint invernale: per la centralina e' una domanda di freddo sul
+        # pavimento radiante, cioe' proprio il rischio condensa da evitare.
+        turned_off_early = False
+        if season_forced and cooling_not_supported:
+            if zone.hvac_mode and zone.hvac_mode.off_value is not None:
+                await client.async_write_register_value(
+                    zone.hvac_mode,
+                    zone.hvac_mode.off_value,
+                )
+                turned_off_early = True
+
+        # Sulle zone che raffrescano la stagione precede invece il setpoint,
+        # perche' la centralina interpreti il nuovo target nella stagione giusta.
+        if season_forced:
+            await _sync_zone_season_register(client, zone, cooling)
+
         if zone.target_temperature is None:
             return
 
@@ -742,7 +822,9 @@ async def async_setup(hass: HomeAssistant, _config: dict) -> bool:
                     zone.hvac_mode,
                     zone.hvac_mode.heat_value,
                 )
-        else:
+        elif not turned_off_early:
+            # Se la zona e' gia' stata spenta prima della commutazione di
+            # stagione, non si riscrive lo stesso valore una seconda volta.
             if zone.hvac_mode and zone.hvac_mode.off_value is not None:
                 await client.async_write_register_value(
                     zone.hvac_mode,
