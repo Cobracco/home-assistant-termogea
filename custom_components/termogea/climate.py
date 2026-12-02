@@ -615,6 +615,18 @@ class TermogeaClimateEntity(CoordinatorEntity, ClimateEntity):
         # rientro fallito prima riguardava una velocita' che non c'e' piu'.
         self._fan_return_attempts = 0
 
+        if fan_mode == FAN_AUTO:
+            # Automatico e' gia' lo stato di riposo: non c'e' niente da cui
+            # rientrare, e un timer lasciato in piedi riscriverebbe automatico
+            # su una velocita' scelta dopo.
+            self._cancel_fan_override_timer()
+            da_salvare = zone.fan_override_until is not None
+            zone.fan_override_until = None
+        else:
+            scadenza = dt_util.utcnow() + timedelta(minutes=FAN_OVERRIDE_MINUTES)
+            zone.fan_override_until = scadenza.isoformat()
+            da_salvare = True
+
         # Spinta immediata allo stato, come fa async_set_temperature qui sotto.
         # Senza, l'entita' resta sul valore vecchio fino alla prossima lettura:
         # async_request_refresh passa dal debouncer del coordinator, che ha un
@@ -623,21 +635,28 @@ class TermogeaClimateEntity(CoordinatorEntity, ClimateEntity):
         # no, perche' il modo d'uso e' proprio toccare piu' volte di fila per
         # salire di velocita', e un'interfaccia che mostra ancora il valore
         # precedente fa ripetere all'utente il comando che ha appena dato.
+        #
+        # Va fatta dopo aver aggiornato zone.fan_override_until, non prima:
+        # extra_state_attributes rilegge quel campo nel momento in cui lo stato
+        # viene serializzato, quindi spingere a meta' strada pubblica uno stato
+        # che si contraddice -- "auto" con ancora addosso la scadenza di prima,
+        # oppure una velocita' senza scadenza -- e ci resta finche' non arriva
+        # la lettura successiva, cioe' fino a dieci secondi di debouncer. La
+        # scheda non se ne accorge, perche' decide dal fan_mode; se ne accorge
+        # chiunque legga fan_override_until, automazioni e template compresi.
         self._push_fan_speed_to_state(grezzo)
 
-        if fan_mode == FAN_AUTO:
-            # Automatico e' gia' lo stato di riposo: non c'e' niente da cui
-            # rientrare, e un timer lasciato in piedi riscriverebbe automatico
-            # su una velocita' scelta dopo.
-            self._cancel_fan_override_timer()
-            if zone.fan_override_until is not None:
-                zone.fan_override_until = None
-                await self._storage.async_upsert_zone(zone)
-        else:
-            scadenza = dt_util.utcnow() + timedelta(minutes=FAN_OVERRIDE_MINUTES)
-            zone.fan_override_until = scadenza.isoformat()
-            await self._storage.async_upsert_zone(zone)
+        if fan_mode != FAN_AUTO:
             self._schedule_fan_override_timer()
+
+        # Il salvataggio su disco viene per ultimo. E' il timer qui sopra a
+        # riportare la ventola su automatico entro l'ora; il file serve solo a
+        # non perdere la scadenza se Home Assistant si riavvia nel frattempo.
+        # Tenendolo prima, un errore di scrittura lascerebbe il fancoil alla
+        # velocita' scelta a tempo indeterminato, che e' proprio la cosa da cui
+        # il rientro automatico dovrebbe proteggere.
+        if da_salvare:
+            await self._storage.async_upsert_zone(zone)
 
         await self.coordinator.async_request_refresh()
 
