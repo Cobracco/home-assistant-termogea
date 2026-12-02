@@ -13,10 +13,12 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
+    ATTR_ZONE_ID,
     DATA_COORDINATOR,
     DATA_STORAGE,
     DOMAIN,
     SERVICE_APPLY_ALL_ZONE_POLICIES,
+    SERVICE_APPLY_ZONE_POLICY,
 )
 from .entity import controller_device_info
 
@@ -36,6 +38,20 @@ _LOGGER = logging.getLogger(__name__)
 # I due ritardi non possono stare troppo vicini: un giro completo sono 12 zone per
 # due scritture l'una, circa 24 secondi misurati, e due ripassi sovrapposti
 # scriverebbero sugli stessi registri. 20 e 60 lasciano il margine.
+#
+# I ritardi decorrono da quando il giro iniziale e' finito, non da quando l'utente
+# ha premuto: _async_set_power lo attende. In pratica i ripassi cadono una
+# ventina e una sessantina di secondi dopo la fine di quel giro.
+#
+# Limiti noti, accettati perche' le finestre sono strette e il rimedio costerebbe
+# piu' del problema:
+#  - un reload dell'integrazione entro i 60 secondi annulla i ripassi senza che
+#    nessuno li riprogrammi (si rientra nel guasto, va rifatto lo spegnimento);
+#  - un ripasso gia' in esecuzione non si ferma se l'utente spegne: la zona che
+#    sta scrivendo in quell'istante puo' restare accesa a impianto spento, finche'
+#    la policy non viene richiamata;
+#  - una zona spenta a mano nei secondi successivi alla riaccensione viene
+#    riaccesa dal ripasso (gli override di setpoint salvati, invece, reggono).
 ZONE_REASSERT_DELAYS = (20, 60)
 
 
@@ -91,20 +107,33 @@ class TermogeaGlobalPowerSwitch(CoordinatorEntity, SwitchEntity):
             # Rispento nel frattempo: le zone devono restare a riposo, e
             # riapplicare ora le riaccenderebbe contro la volonta' dell'utente.
             return
-        if not self.hass.services.has_service(DOMAIN, SERVICE_APPLY_ALL_ZONE_POLICIES):
+        if not self.hass.services.has_service(DOMAIN, SERVICE_APPLY_ZONE_POLICY):
             return
-        try:
-            await self.hass.services.async_call(
-                DOMAIN,
-                SERVICE_APPLY_ALL_ZONE_POLICIES,
-                {},
-                blocking=True,
-            )
-        except Exception:  # noqa: BLE001
-            # Un ripasso fallito non deve propagarsi: e' una rifinitura, non il
-            # comando dell'utente, che e' gia' andato a buon fine.
-            _LOGGER.exception(
-                "Termogea: il ripasso delle zone dopo la riaccensione non e' riuscito"
+
+        # Zona per zona, non con apply_all_zone_policies: quel servizio itera
+        # senza protezione, quindi un errore sulla zona 5 lascerebbe ferme anche
+        # la 6 e tutte le successive -- cioe' lo stesso guasto che si sta
+        # rimediando, e di nuovo senza nulla di evidente nel log.
+        fallite = []
+        for zone in list(self._storage.config.zones):
+            try:
+                await self.hass.services.async_call(
+                    DOMAIN,
+                    SERVICE_APPLY_ZONE_POLICY,
+                    {ATTR_ZONE_ID: zone.zone_id},
+                    blocking=True,
+                )
+            except Exception:  # noqa: BLE001
+                fallite.append(zone.zone_id)
+
+        if fallite:
+            # Un ripasso fallito non si propaga: e' una rifinitura, mentre il
+            # comando dell'utente e' gia' andato a buon fine. Va pero' detto,
+            # perche' una zona ferma a impianto acceso altrimenti non si vede.
+            _LOGGER.warning(
+                "Termogea: ripasso non riuscito per %s dopo la riaccensione; "
+                "quelle zone possono essere rimaste a riposo a impianto acceso",
+                ", ".join(fallite),
             )
 
     @callback
@@ -142,7 +171,18 @@ class TermogeaGlobalPowerSwitch(CoordinatorEntity, SwitchEntity):
 
     async def async_turn_on(self, **kwargs) -> None:
         """Turn on all zones according to current policy."""
-        if await self._async_set_power(True):
+        try:
+            acceso_adesso = await self._async_set_power(True)
+        except Exception:
+            # Il giro iniziale si e' fermato a meta'. global_enabled e' gia'
+            # salvato, quindi per Home Assistant l'impianto risulta acceso e un
+            # secondo comando ON non farebbe nulla: senza i ripassi le zone non
+            # ancora scritte resterebbero a riposo per sempre. Si programmano
+            # comunque, poi l'errore prosegue verso l'utente.
+            self._schedule_zone_reasserts()
+            raise
+
+        if acceso_adesso:
             # Le zone sono state accese adesso, ma la centralina le azzerera' fra
             # poco: si ripassa quando ha finito di avviarsi.
             self._schedule_zone_reasserts()
