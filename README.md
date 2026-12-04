@@ -194,10 +194,11 @@ Se su un impianto diverso il registro stesse altrove, i campi `fan_mod` / `fan_r
 ### Contatori di energia elettrica
 
 Se sulla centralina e configurato un contatore di energia elettrica a impulsi (per esempio sulla
-linea della pompa di calore), l'integrazione lo espone come sensore
-`sensor.termogea_contatore_di_energia_elettrica_1`: `device_class: energy`,
+linea della pompa di calore), l'integrazione lo espone come sensore `device_class: energy`,
 `state_class: total_increasing`, in **kWh**. Si aggiunge cosi com'e alla scheda energia, tra i
-dispositivi singoli.
+dispositivi singoli. L'entity_id porta davanti il nome del dispositivo centralina, per esempio
+`sensor.termogea_192_168_0_52_termogea_contatore_di_energia_elettrica_1`; conviene rinominarlo
+(nome ed entity_id) prima di metterlo nella scheda energia.
 
 **Da dove arriva.** All'avvio si rilegge `telegea.tar` dalla centralina:
 
