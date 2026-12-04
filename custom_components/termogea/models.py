@@ -227,6 +227,24 @@ class ZoneDefinition:
 
 
 @dataclass(slots=True)
+class EnergyCounter:
+    """Contatore di energia elettrica a impulsi configurato sulla centralina.
+
+    Non si salva nella configurazione persistente: si rilegge a ogni avvio dai
+    file della centralina, che restano la fonte di verita' (vedi
+    TermogeaClient.async_fetch_energy_counters).
+    """
+
+    # Identificativo stabile: "counter_1", "counter_2", ... dal numero del
+    # contatore in .info.json. Entra nello unique_id del sensore.
+    counter_id: str
+    # Nome dato dalla centralina, es. "Contatore di energia elettrica 1".
+    name: str
+    # Registro del totale; scale e' il divisore che porta il grezzo in kWh.
+    register: RegisterDefinition
+
+
+@dataclass(slots=True)
 class RuntimeConfig:
     """Full persistent runtime configuration."""
 

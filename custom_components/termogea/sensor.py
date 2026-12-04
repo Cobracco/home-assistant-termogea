@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
-from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorStateClass,
+)
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import PERCENTAGE, UnitOfTemperature
+from homeassistant.const import PERCENTAGE, UnitOfEnergy, UnitOfTemperature
 from homeassistant.core import callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers import entity_registry as er
@@ -14,6 +18,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DATA_COORDINATOR, DATA_STORAGE, DOMAIN
 from .entity import controller_device_info, zone_device_info
+from .models import EnergyCounter
 from .policy import evaluate_zone_policy, resolve_active_mode, resolve_active_season
 
 
@@ -49,6 +54,10 @@ async def async_setup_entry(
             unique_suffix="active_season",
         ),
     ]
+    # Contatori di energia elettrica della centralina: un sensore per ciascuno,
+    # pronto per la scheda energia (kWh, total_increasing).
+    for counter in getattr(coordinator, "energy_counters", []):
+        entities.append(TermogeaEnergyCounterSensor(coordinator, counter))
     entity_registry = er.async_get(hass)
     for zone in storage.config.zones:
         humidity_unique_id = f"{coordinator.config_entry.entry_id}_{zone.zone_id}_humidity"
@@ -367,3 +376,52 @@ class TermogeaZoneStatusValueSensor(CoordinatorEntity, SensorEntity):
     def device_info(self) -> DeviceInfo:
         zone = self._storage.get_zone(self._zone_id)
         return zone_device_info(self.coordinator.config_entry, zone)
+
+
+class TermogeaEnergyCounterSensor(CoordinatorEntity, SensorEntity):
+    """Totale di un contatore di energia elettrica a impulsi della centralina.
+
+    Il contatore e' cumulativo e la centralina lo aggiorna ogni due minuti
+    circa (REGSCAN_PERIOD di pulsecountd), a passi di un decimo di kWh con il
+    divisore 10: va bene per i consumi orari della scheda energia, non per
+    ricavarne una potenza istantanea.
+
+    total_increasing: se il registro riparte da zero (centralina sostituita, o
+    contatore a 16 bit che si riavvolge) Home Assistant lo tratta come un nuovo
+    ciclo e non perde i consumi. Il nome resta quello della centralina; per
+    chiamarlo "Pompa di calore" lo si rinomina in Home Assistant.
+    """
+
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_icon = "mdi:meter-electric"
+
+    def __init__(self, coordinator, counter: EnergyCounter) -> None:
+        super().__init__(coordinator)
+        self._counter_id = counter.counter_id
+        self._attr_name = f"Termogea {counter.name}"
+        self._attr_unique_id = (
+            f"{coordinator.config_entry.entry_id}_{counter.counter_id}_energy"
+        )
+        self._attr_suggested_display_precision = counter.register.precision
+        self._attr_extra_state_attributes = {
+            "mod": counter.register.mod,
+            "reg": counter.register.reg,
+            "divisor": counter.register.scale,
+        }
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return controller_device_info(self.coordinator.config_entry)
+
+    @property
+    def available(self) -> bool:
+        return (
+            super().available
+            and self._counter_id in self.coordinator.energy_values
+        )
+
+    @property
+    def native_value(self) -> float | None:
+        return self.coordinator.energy_values.get(self._counter_id)

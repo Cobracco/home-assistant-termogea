@@ -58,7 +58,7 @@ from .const import (
     SERVICE_SET_ZONE_ENABLED,
 )
 from .coordinator import TermogeaDataUpdateCoordinator
-from .models import RegisterDefinition, ZoneDefinition
+from .models import EnergyCounter, RegisterDefinition, ZoneDefinition
 from .policy import conditioning_is_cooling, evaluate_zone_policy, resolve_active_season
 from .storage_manager import TermogeaStorageManager
 from .zone_map import ZoneMapError
@@ -492,6 +492,40 @@ async def _backfill_fan_speed_registers(
         _LOGGER.info(
             "Termogea: velocita' ventola disponibile per %s", ", ".join(mappate)
         )
+
+
+async def _discover_energy_counters(client: TermogeaClient) -> list[EnergyCounter]:
+    """Trova i contatori di energia elettrica configurati sulla centralina.
+
+    Si rileggono a ogni avvio invece di salvarli: la centralina e' la fonte di
+    verita', e un contatore aggiunto o tolto dal suo configuratore compare o
+    sparisce al riavvio successivo senza passare dal flusso opzioni.
+
+    Un errore qui non ferma l'integrazione: si parte senza sensori di energia,
+    con un warning. Il costo e' che, in quel caso, il sensore risulta non
+    piu' fornito fino al riavvio successivo; il suo storico resta.
+    """
+    try:
+        counters = await client.async_fetch_energy_counters()
+    except TermogeaAuthError:
+        raise
+    except TermogeaApiError as err:
+        _LOGGER.warning(
+            "Termogea: contatori di energia non letti dalla centralina (%s); "
+            "si parte senza sensori di energia",
+            err,
+        )
+        return []
+    for counter in counters:
+        _LOGGER.info(
+            "Termogea: contatore di energia %s (%s) su mod %s reg %s, divisore %s",
+            counter.counter_id,
+            counter.name,
+            counter.register.mod,
+            counter.register.reg,
+            counter.register.scale,
+        )
+    return counters
 
 
 def _same_mod_reg(a: RegisterDefinition | None, b: RegisterDefinition | None) -> bool:
@@ -1238,13 +1272,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             # Dopo il mapping hvac_mode, da cui ricava la posizione: va in
             # fondo perche' senza il registro OnOff non ha un riferimento.
             await _backfill_fan_speed_registers(storage, client)
+        energy_counters = await _discover_energy_counters(client)
     except TermogeaAuthError as err:
         raise ConfigEntryAuthFailed(str(err)) from err
     except TermogeaApiError as err:
         raise ConfigEntryNotReady(str(err)) from err
 
     coordinator = TermogeaDataUpdateCoordinator(
-        hass, client, storage.config.zones, scan_interval, storage
+        hass,
+        client,
+        storage.config.zones,
+        scan_interval,
+        storage,
+        energy_counters,
     )
     coordinator.config_entry = entry
     await coordinator.async_config_entry_first_refresh()

@@ -17,7 +17,7 @@ from .const import (
     SEASON_SUMMER,
     SEASON_WINTER,
 )
-from .models import RegisterDefinition, ZoneDefinition, ZoneSnapshot
+from .models import EnergyCounter, RegisterDefinition, ZoneDefinition, ZoneSnapshot
 from .policy import compute_dew_point
 
 _LOGGER = logging.getLogger(__name__)
@@ -31,6 +31,11 @@ _FIELD_HVAC_MODE = "hvac_mode"
 _FIELD_ZONE_STATUS = "zone_status"
 _FIELD_FAN_SPEED = "fan_speed"
 
+# Chiave "di zona" sotto cui viaggiano nel batch le letture dei contatori di
+# energia. Non e' una zona: il ciclo sulle zone non la vede mai, e i valori si
+# raccolgono a parte in energy_values.
+_ENERGY_COUNTERS_KEY = "_contatori_energia"
+
 
 class TermogeaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ZoneSnapshot]]):
     """Coordinate data fetching from Termogea."""
@@ -42,6 +47,7 @@ class TermogeaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ZoneSnapshot
         zones: list[ZoneDefinition],
         scan_interval: int,
         storage: TermogeaStorageManager,
+        energy_counters: list[EnergyCounter] | None = None,
     ) -> None:
         super().__init__(
             hass,
@@ -52,6 +58,12 @@ class TermogeaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ZoneSnapshot
         self.client = client
         self.zones = zones
         self._storage = storage
+        # Contatori di energia elettrica della centralina (vedi
+        # TermogeaClient.async_fetch_energy_counters) e ultimo totale letto per
+        # ciascuno, in kWh: counter_id -> valore. Un contatore non ancora letto
+        # non compare, e il suo sensore resta non disponibile.
+        self.energy_counters: list[EnergyCounter] = list(energy_counters or [])
+        self.energy_values: dict[str, float] = {}
         # Stagione operativa osservata dai registri season per-zona (caldo/freddo).
         # None finche' non e' stata letta almeno una volta.
         self.observed_season: str | None = None
@@ -111,7 +123,30 @@ class TermogeaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ZoneSnapshot
                 # sei letture in piu' costano al massimo una richiesta HTTP in
                 # piu' per ciclo, spesso nessuna.
                 reads.append((zone.zone_id, _FIELD_FAN_SPEED, zone.fan_speed))
+        for counter in self.energy_counters:
+            # Un registro per contatore nello stesso batch delle zone: di
+            # solito nessuna richiesta HTTP in piu'.
+            reads.append((_ENERGY_COUNTERS_KEY, counter.counter_id, counter.register))
         return reads
+
+    def _update_energy_values(
+        self,
+        values: dict[tuple[str, str], tuple[int | None, float | None]],
+    ) -> None:
+        """Aggiorna i totali dei contatori di energia dai valori letti.
+
+        Una lettura fallita o nulla lascia l'ultimo totale noto: il contatore
+        e' cumulativo, quindi il valore precedente resta vero (solo vecchio),
+        e un buco non deve sembrare un azzeramento a chi ne calcola i consumi.
+        """
+        for counter in self.energy_counters:
+            result = values.get((_ENERGY_COUNTERS_KEY, counter.counter_id))
+            if result is None:
+                continue
+            raw, value = result
+            if raw is None or value is None:
+                continue
+            self.energy_values[counter.counter_id] = value
 
     async def _async_read_all(
         self,
@@ -408,6 +443,7 @@ class TermogeaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ZoneSnapshot
                 raise UpdateFailed("No Termogea register could be read")
 
             self._update_observed_season(values)
+            self._update_energy_values(values)
 
             snapshots: dict[str, ZoneSnapshot] = {}
             for zone in self.zones:
