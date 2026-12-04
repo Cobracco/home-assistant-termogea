@@ -23,7 +23,13 @@ from .const import (
     ZONE_SEASON_VALUE_SUMMER,
     ZONE_SEASON_VALUE_WINTER,
 )
-from .models import GlobalConfig, RegisterDefinition, ScheduleRule, ZoneDefinition
+from .models import (
+    EnergyCounter,
+    GlobalConfig,
+    RegisterDefinition,
+    ScheduleRule,
+    ZoneDefinition,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -698,6 +704,134 @@ class TermogeaClient:
             )
             catalog[name] = (definition, mode.strip().upper())
         return catalog
+
+    @staticmethod
+    def _parse_energy_counters(
+        info_raw: str | None,
+        register_catalog: dict[str, tuple[RegisterDefinition, str]],
+        friendly_raw: str | None = None,
+    ) -> list[EnergyCounter]:
+        """Estrai i contatori di energia elettrica a impulsi da .info.json.
+
+        In .info.json la centralina descrive ogni contatore a impulsi con una
+        voce "CounterK":
+
+            "Counter1": {"type": "Contatore di energia elettrica 1",
+                         "divisor": 10, "address": 12, "pin_name": "IO1", ...}
+
+        Il totale sta nel registro "Counter N" del modulo 2. I contatori sono
+        a 32 bit e occupano due indirizzi, per cui il K-esimo contatore e'
+        "Counter 2K-1": il primo "Counter 1", il secondo "Counter 3" (cosi' lo
+        chiama anche PVC_COUNTER2_REG_NAME in telegea.conf, e cosi' li legge
+        control.php: counter_1, counter_3, counter_5). Sul campo e' verificato
+        solo il primo.
+
+        "divisor" porta il grezzo in kWh: con divisor 10 il registro conta
+        decimi di kWh (54228 -> 5422,8 kWh).
+
+        Si tengono solo i contatori di energia elettrica: gas, acqua o calore
+        avrebbero unita' diverse, e un sensore in kWh sbagliato finirebbe nella
+        scheda energia. Senza divisore il contatore si salta: meglio nessun
+        sensore che un totale fuori scala di un fattore dieci.
+        """
+        counters: list[EnergyCounter] = []
+        if not info_raw:
+            return counters
+        try:
+            payload = json.loads(info_raw)
+        except (TypeError, ValueError):
+            return counters
+        if not isinstance(payload, dict):
+            return counters
+
+        # Nome dato dall'utente nella pagina dei contatori, se c'e':
+        # friendly_names.json -> "counters": [{"name": "counter_1", "header": ...}]
+        headers: dict[str, str] = {}
+        if friendly_raw:
+            try:
+                friendly = json.loads(friendly_raw)
+            except (TypeError, ValueError):
+                friendly = None
+            if isinstance(friendly, dict) and isinstance(friendly.get("counters"), list):
+                for item in friendly["counters"]:
+                    if not isinstance(item, dict):
+                        continue
+                    key = str(item.get("name", "")).strip()
+                    header = str(item.get("header", "")).strip()
+                    if key and header:
+                        headers[key] = header
+
+        for key, value in payload.items():
+            match = re.fullmatch(r"counter(\d+)", str(key).strip(), re.IGNORECASE)
+            if match is None or not isinstance(value, dict):
+                continue
+            kind = str(value.get("type", "")).strip()
+            if "ENERGIA ELETTRICA" not in kind.upper():
+                continue
+            index = int(match.group(1))
+            if index < 1:
+                continue
+            divisor = TermogeaClient._safe_float(value.get("divisor"), 0.0)
+            if divisor <= 0:
+                _LOGGER.warning(
+                    "Termogea: il contatore %s (%s) non dichiara un divisore valido "
+                    "(%r), nessun sensore di energia per lui",
+                    key,
+                    kind,
+                    value.get("divisor"),
+                )
+                continue
+
+            register_number = 2 * index - 1
+            base = TermogeaClient._find_register_by_names(
+                register_catalog, [f"Counter {register_number}"]
+            )
+            counter_id = f"counter_{register_number}"
+            counters.append(
+                EnergyCounter(
+                    counter_id=counter_id,
+                    name=headers.get(counter_id) or kind,
+                    register=RegisterDefinition(
+                        mod=base.mod if base is not None else 2,
+                        reg=base.reg if base is not None else register_number,
+                        scale=divisor,
+                        precision=TermogeaClient._precision_from_divisor(divisor),
+                    ),
+                )
+            )
+        counters.sort(key=lambda counter: (counter.register.mod, counter.register.reg))
+        return counters
+
+    async def async_fetch_energy_counters(self) -> list[EnergyCounter]:
+        """Leggi dalla centralina i contatori di energia elettrica configurati."""
+        bundle_bytes = await self.async_download_controller_file(
+            "/media/data/config/telegea.tar"
+        )
+        try:
+            archive = tarfile.open(fileobj=io.BytesIO(bundle_bytes))
+        except (tarfile.TarError, OSError) as err:
+            raise TermogeaApiError(
+                f"Invalid controller configuration archive: {err}"
+            ) from err
+
+        def _read_member(name: str) -> str | None:
+            try:
+                member = archive.extractfile(name)
+            except KeyError:
+                return None
+            if member is None:
+                return None
+            return member.read().decode(errors="ignore")
+
+        try:
+            info_raw = _read_member(".info.json")
+            reg_list_raw = _read_member("reg_list.txt")
+            friendly_raw = _read_member("friendly_names.json")
+        finally:
+            archive.close()
+
+        catalog = self._parse_reg_list(reg_list_raw) if reg_list_raw else {}
+        return self._parse_energy_counters(info_raw, catalog, friendly_raw)
 
     def _parse_schedule_rules(
         self,

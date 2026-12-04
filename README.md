@@ -38,6 +38,7 @@ Custom integration Home Assistant per controllare e configurare impianti **Termo
 - **velocita ventola dei fancoil** (`fan_mode`), con rientro automatico su `auto` dopo un'ora (vedi sotto)
 - import legacy da YAML
 - servizio `termogea.read_registers` per la diagnostica (vedi sotto)
+- **contatori di energia elettrica** della centralina come sensori in kWh, pronti per la scheda energia (vedi sotto)
 
 ### Trovare un registro che non e ancora mappato
 
@@ -189,6 +190,38 @@ Se su un impianto diverso il registro stesse altrove, i campi `fan_mod` / `fan_r
 | 2 | `20` |
 | 3 | `30` |
 | zona senza ventola | `65535` |
+
+### Contatori di energia elettrica
+
+Se sulla centralina e configurato un contatore di energia elettrica a impulsi (per esempio sulla
+linea della pompa di calore), l'integrazione lo espone come sensore
+`sensor.termogea_contatore_di_energia_elettrica_1`: `device_class: energy`,
+`state_class: total_increasing`, in **kWh**. Si aggiunge cosi com'e alla scheda energia, tra i
+dispositivi singoli.
+
+**Da dove arriva.** All'avvio si rilegge `telegea.tar` dalla centralina:
+
+- `.info.json` descrive ogni contatore a impulsi con una voce `CounterK` (`type`, `divisor`,
+  ingresso `pin_name`). Si tengono solo i contatori il cui tipo contiene "energia elettrica":
+  gas, acqua o calore avrebbero unita diverse;
+- il totale sta nel registro `Counter N` del **modulo 2**. I contatori sono a 32 bit e occupano due
+  indirizzi, quindi il K-esimo contatore e `Counter 2K-1` (il primo `Counter 1`, il secondo
+  `Counter 3`, come li chiama anche `PVC_COUNTER2_REG_NAME`);
+- `divisor` porta il grezzo in kWh. Con `divisor: 10` il registro conta decimi di kWh: `54228`
+  vale **5422,8 kWh**. Un contatore senza divisore viene saltato con un warning, perche un totale
+  fuori scala di un fattore dieci finirebbe dritto nella scheda energia;
+- il nome e quello della centralina, o quello dato nella sua pagina dei contatori
+  (`friendly_names.json`). Per chiamarlo "Pompa di calore" lo si rinomina in Home Assistant.
+
+La lettura entra nello stesso batch dei registri di zona, quindi di solito non costa richieste
+HTTP in piu. La centralina pero aggiorna il registro **ogni due minuti circa** (`REGSCAN_PERIOD`
+di `pulsecountd`) e a passi di 0,1 kWh: il dato va bene per i consumi orari e giornalieri, non per
+ricavarne una potenza istantanea.
+
+Una lettura fallita lascia l'ultimo totale noto; se il contatore riparte da zero (centralina
+sostituita, o registro che si riavvolge) Home Assistant lo tratta come un nuovo ciclo e non perde i
+consumi. Se all'avvio l'archivio della centralina non si legge, l'integrazione parte lo stesso,
+senza sensori di energia e con un warning: tornano al riavvio successivo, con lo storico intatto.
 
 ### Comando stagione verso la centralina
 
