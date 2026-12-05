@@ -206,23 +206,36 @@ dispositivi singoli. L'entity_id porta davanti il nome del dispositivo centralin
 - `.info.json` descrive ogni contatore a impulsi con una voce `CounterK` (`type`, `divisor`,
   ingresso `pin_name`). Si tengono solo i contatori il cui tipo contiene "energia elettrica":
   gas, acqua o calore avrebbero unita diverse;
-- il totale sta nel registro `Counter N` del **modulo 2**. I contatori sono a 32 bit e occupano due
-  indirizzi, quindi il K-esimo contatore e `Counter 2K-1` (il primo `Counter 1`, il secondo
-  `Counter 3`, come li chiama anche `PVC_COUNTER2_REG_NAME`);
-- `divisor` porta il grezzo in kWh. Con `divisor: 10` il registro conta decimi di kWh: `54228`
-  vale **5422,8 kWh**. Un contatore senza divisore viene saltato con un warning, perche un totale
-  fuori scala di un fattore dieci finirebbe dritto nella scheda energia;
+- il totale sta nel registro `Counter N` del **modulo 2**. Nel catalogo i contatori sono a 32 bit e
+  occupano due indirizzi, quindi il K-esimo contatore e `Counter 2K-1` (il primo `Counter 1`, il
+  secondo `Counter 3`, come li chiama anche `PVC_COUNTER2_REG_NAME`);
+- **la scala viene da due numeri.** `pulsecountd` scrive nel registro impulsi / `COUNTERK_DIV`
+  (sezione `[pulsecountd]` di `telegea.conf`): con `COUNTER1_DIV=0.01` ogni impulso vale 100
+  grezzi. `divisor` di `.info.json` sono gli impulsi per kWh del contatore: con `10`, un impulso e
+  0,1 kWh. Quindi kWh = grezzo × `COUNTERK_DIV` / `divisor`, sull'impianto di riferimento
+  **grezzo / 1000**. Un contatore senza `divisor` o senza `COUNTERK_DIV` viene saltato con un
+  warning: un totale fuori scala finirebbe dritto nella scheda energia;
 - il nome e quello della centralina, o quello dato nella sua pagina dei contatori
   (`friendly_names.json`). Per chiamarlo "Pompa di calore" lo si rinomina in Home Assistant.
 
 La lettura entra nello stesso batch dei registri di zona, quindi di solito non costa richieste
-HTTP in piu. La centralina pero aggiorna il registro **ogni due minuti circa** (`REGSCAN_PERIOD`
-di `pulsecountd`) e a passi di 0,1 kWh: il dato va bene per i consumi orari e giornalieri, non per
+HTTP in piu. Il registro sale a impulsi (0,1 kWh sull'impianto di riferimento), circa uno al
+minuto con la pompa di calore a regime: il dato va bene per i consumi orari e giornalieri, non per
 ricavarne una potenza istantanea.
 
-Una lettura fallita lascia l'ultimo totale noto; se il contatore riparte da zero (centralina
-sostituita, o registro che si riavvolge) Home Assistant lo tratta come un nuovo ciclo e non perde i
-consumi. Se all'avvio l'archivio della centralina non si legge, l'integrazione parte lo stesso,
+**Verifica della scala, 05/12/2026.** La prima versione usava il solo `divisor` (grezzo / 10) e
+contava ogni impulso 10 kWh. Su 20 ore il consumo orario della casa misurato dalla batteria sonnen
+segue 0,09 kWh per impulso (R² 0,82, carico di base ~1,2 kWh/h): un impulso e 0,1 kWh, e la pompa
+fa circa il 73% dei consumi. Le alternative (0,01 o 1 kWh) darebbero il 7% o il 730%.
+
+**Il registro si riavvolge a 16 bit**, nonostante il catalogo dica 32: il 04/12 e passato da
+`65528` a `92`. A questa scala sono 65,5 kWh, circa un giorno d'inverno. Il sensore e
+`total_increasing`, quindi Home Assistant tratta il calo come un nuovo ciclo: si perde al massimo
+un impulso (0,1 kWh) per giro. Il valore mostrato dal sensore e percio un dente di sega fra 0 e
+65,5 kWh; i consumi giusti sono quelli della scheda energia.
+
+Una lettura fallita lascia l'ultimo totale noto. Se all'avvio l'archivio della centralina non si
+legge, l'integrazione parte lo stesso,
 senza sensori di energia e con un warning: tornano al riavvio successivo, con lo storico intatto.
 
 ### Temperatura esterna
