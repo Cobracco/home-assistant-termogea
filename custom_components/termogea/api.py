@@ -713,6 +713,7 @@ class TermogeaClient:
         info_raw: str | None,
         register_catalog: dict[str, tuple[RegisterDefinition, str]],
         friendly_raw: str | None = None,
+        conf_raw: str | None = None,
     ) -> list[EnergyCounter]:
         """Estrai i contatori di energia elettrica a impulsi da .info.json.
 
@@ -722,24 +723,55 @@ class TermogeaClient:
             "Counter1": {"type": "Contatore di energia elettrica 1",
                          "divisor": 10, "address": 12, "pin_name": "IO1", ...}
 
-        Il totale sta nel registro "Counter N" del modulo 2. I contatori sono
-        a 32 bit e occupano due indirizzi, per cui il K-esimo contatore e'
-        "Counter 2K-1": il primo "Counter 1", il secondo "Counter 3" (cosi' lo
-        chiama anche PVC_COUNTER2_REG_NAME in telegea.conf, e cosi' li legge
-        control.php: counter_1, counter_3, counter_5). Sul campo e' verificato
-        solo il primo.
+        Il totale sta nel registro "Counter N" del modulo 2. Nel catalogo i
+        contatori sono a 32 bit e occupano due indirizzi, per cui il K-esimo
+        e' "Counter 2K-1": il primo "Counter 1", il secondo "Counter 3" (cosi'
+        lo chiama anche PVC_COUNTER2_REG_NAME in telegea.conf, e cosi' li
+        legge control.php: counter_1, counter_3, counter_5). Sul campo e'
+        verificato solo il primo.
 
-        "divisor" porta il grezzo in kWh: con divisor 10 il registro conta
-        decimi di kWh (54228 -> 5422,8 kWh).
+        LA SCALA viene da due numeri, e nessuno dei due da solo basta:
+
+        - pulsecountd scrive nel registro impulsi / COUNTERK_DIV (sezione
+          [pulsecountd] di telegea.conf). Con COUNTER1_DIV=0.01 ogni impulso
+          vale 100 grezzi: sull'impianto il registro sale a scatti di 100;
+        - "divisor" di .info.json sono gli impulsi per kWh del contatore: con
+          10, un impulso e' 0,1 kWh.
+
+        Quindi kWh = grezzo * COUNTERK_DIV / divisor; sull'impianto grezzo
+        / 1000. Verificato il 05/12/2026 su 20 ore: il consumo orario della
+        casa (sonnen) segue 0,09 kWh per impulso (R2 0,82), e con questa
+        scala la pompa fa il 73% dei consumi. La prima versione usava il solo
+        divisor (grezzo / 10) e contava ogni impulso 10 kWh invece di 0,1.
+
+        IL REGISTRO SI RIAVVOLGE A 16 BIT, nonostante il catalogo dica 32:
+        il 04/12 e' passato da 65528 a 92. A questa scala sono 65,5 kWh, circa
+        un giorno di inverno. Il sensore e' total_increasing e Home Assistant
+        tratta il calo come un nuovo ciclo: si perde al massimo un impulso
+        (0,1 kWh) per giro.
 
         Si tengono solo i contatori di energia elettrica: gas, acqua o calore
         avrebbero unita' diverse, e un sensore in kWh sbagliato finirebbe nella
-        scheda energia. Senza divisore il contatore si salta: meglio nessun
-        sensore che un totale fuori scala di un fattore dieci.
+        scheda energia. Senza divisore o senza COUNTERK_DIV il contatore si
+        salta: meglio nessun sensore che un totale fuori scala.
         """
         counters: list[EnergyCounter] = []
         if not info_raw:
             return counters
+
+        # Moltiplicatori di pulsecountd: COUNTERK_DIV per il K-esimo contatore.
+        pulse_divs: dict[int, float] = {}
+        parser = TermogeaClient._safe_load_ini(conf_raw)
+        if parser is not None and parser.has_section("pulsecountd"):
+            for key, value in parser["pulsecountd"].items():
+                match = re.fullmatch(r"COUNTER(\d+)_DIV", key.strip(), re.IGNORECASE)
+                if match is None:
+                    continue
+                pulse_div = TermogeaClient._safe_float(
+                    TermogeaClient._strip_quotes(value), 0.0
+                )
+                if pulse_div > 0:
+                    pulse_divs[int(match.group(1))] = pulse_div
         try:
             payload = json.loads(info_raw)
         except (TypeError, ValueError):
@@ -785,6 +817,21 @@ class TermogeaClient:
                 )
                 continue
 
+            pulse_div = pulse_divs.get(index)
+            if pulse_div is None:
+                _LOGGER.warning(
+                    "Termogea: per il contatore %s (%s) manca COUNTER%s_DIV in "
+                    "[pulsecountd], scala ignota: nessun sensore di energia",
+                    key,
+                    kind,
+                    index,
+                )
+                continue
+            # round: una divisione in virgola mobile puo' lasciare residui (7 / 0.07
+            # fa 99.99999999999999) e _precision_from_divisor sbaglierebbe i
+            # decimali. Con i valori dell'impianto, 10 / 0.01, e' gia' 1000.0.
+            scale = round(divisor / pulse_div, 9)
+
             register_number = 2 * index - 1
             base = TermogeaClient._find_register_by_names(
                 register_catalog, [f"Counter {register_number}"]
@@ -797,8 +844,8 @@ class TermogeaClient:
                     register=RegisterDefinition(
                         mod=base.mod if base is not None else 2,
                         reg=base.reg if base is not None else register_number,
-                        scale=divisor,
-                        precision=TermogeaClient._precision_from_divisor(divisor),
+                        scale=scale,
+                        precision=TermogeaClient._precision_from_divisor(scale),
                     ),
                 )
             )
@@ -962,7 +1009,9 @@ class TermogeaClient:
         conf_raw = files["telegea.conf"]
 
         catalog = self._parse_reg_list(reg_list_raw) if reg_list_raw else {}
-        counters = self._parse_energy_counters(files[".info.json"], catalog, friendly_raw)
+        counters = self._parse_energy_counters(
+            files[".info.json"], catalog, friendly_raw, conf_raw
+        )
 
         outdoor: ControllerTemperature | None = None
         choice = self._outdoor_temperature_register_name(conf_raw, friendly_raw)

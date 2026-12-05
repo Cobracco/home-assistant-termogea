@@ -385,15 +385,16 @@ class TermogeaZoneStatusValueSensor(CoordinatorEntity, SensorEntity):
 class TermogeaEnergyCounterSensor(CoordinatorEntity, SensorEntity):
     """Totale di un contatore di energia elettrica a impulsi della centralina.
 
-    Il contatore e' cumulativo e la centralina lo aggiorna ogni due minuti
-    circa (REGSCAN_PERIOD di pulsecountd), a passi di un decimo di kWh con il
-    divisore 10: va bene per i consumi orari della scheda energia, non per
-    ricavarne una potenza istantanea.
+    Il contatore e' cumulativo e sale a impulsi (0,1 kWh sull'impianto di
+    casa, vedi TermogeaClient._parse_energy_counters per la scala): va bene
+    per i consumi orari della scheda energia, non per ricavarne una potenza
+    istantanea.
 
-    total_increasing: se il registro riparte da zero (centralina sostituita, o
-    contatore a 16 bit che si riavvolge) Home Assistant lo tratta come un nuovo
-    ciclo e non perde i consumi. Il nome resta quello della centralina; per
-    chiamarlo "Pompa di calore" lo si rinomina in Home Assistant.
+    total_increasing: il registro si riavvolge a 16 bit (65,5 kWh a quella
+    scala, circa un giorno d'inverno) e Home Assistant tratta il calo come un
+    nuovo ciclo, perdendo al massimo un impulso per giro. Il nome resta quello
+    della centralina; per chiamarlo "Pompa di calore" lo si rinomina in Home
+    Assistant.
     """
 
     _attr_device_class = SensorDeviceClass.ENERGY
@@ -412,7 +413,7 @@ class TermogeaEnergyCounterSensor(CoordinatorEntity, SensorEntity):
         self._attr_extra_state_attributes = {
             "mod": counter.register.mod,
             "reg": counter.register.reg,
-            "divisor": counter.register.scale,
+            "scala": counter.register.scale,
         }
 
     @property
