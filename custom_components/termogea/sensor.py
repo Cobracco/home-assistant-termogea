@@ -18,7 +18,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DATA_COORDINATOR, DATA_STORAGE, DOMAIN
 from .entity import controller_device_info, zone_device_info
-from .models import EnergyCounter
+from .models import ControllerTemperature, EnergyCounter
 from .policy import evaluate_zone_policy, resolve_active_mode, resolve_active_season
 
 
@@ -58,6 +58,10 @@ async def async_setup_entry(
     # pronto per la scheda energia (kWh, total_increasing).
     for counter in getattr(coordinator, "energy_counters", []):
         entities.append(TermogeaEnergyCounterSensor(coordinator, counter))
+    # Sonda esterna della centralina, se configurata.
+    outdoor = getattr(coordinator, "outdoor_temperature", None)
+    if outdoor is not None:
+        entities.append(TermogeaOutdoorTemperatureSensor(coordinator, outdoor))
     entity_registry = er.async_get(hass)
     for zone in storage.config.zones:
         humidity_unique_id = f"{coordinator.config_entry.entry_id}_{zone.zone_id}_humidity"
@@ -425,3 +429,45 @@ class TermogeaEnergyCounterSensor(CoordinatorEntity, SensorEntity):
     @property
     def native_value(self) -> float | None:
         return self.coordinator.energy_values.get(self._counter_id)
+
+
+class TermogeaOutdoorTemperatureSensor(CoordinatorEntity, SensorEntity):
+    """Temperatura esterna letta dalla sonda della centralina.
+
+    E' la stessa che la centralina usa per la termoregolazione
+    (THC_TOUTD_REG_NAME). Il registro si aggiorna con la frequenza delle sonde
+    a filo della centralina, non piu' spesso del ciclo dell'integrazione.
+    """
+
+    _attr_device_class = SensorDeviceClass.TEMPERATURE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+    _attr_icon = "mdi:thermometer"
+
+    def __init__(self, coordinator, sensor: ControllerTemperature) -> None:
+        super().__init__(coordinator)
+        self._attr_name = "Termogea Temperatura esterna"
+        self._attr_unique_id = (
+            f"{coordinator.config_entry.entry_id}_{sensor.sensor_id}"
+        )
+        self._attr_suggested_display_precision = sensor.register.precision
+        self._attr_extra_state_attributes = {
+            "sonda": sensor.name,
+            "mod": sensor.register.mod,
+            "reg": sensor.register.reg,
+        }
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return controller_device_info(self.coordinator.config_entry)
+
+    @property
+    def available(self) -> bool:
+        return (
+            super().available
+            and self.coordinator.outdoor_temperature_value is not None
+        )
+
+    @property
+    def native_value(self) -> float | None:
+        return self.coordinator.outdoor_temperature_value

@@ -245,6 +245,32 @@ class EnergyCounter:
 
 
 @dataclass(slots=True)
+class ControllerTemperature:
+    """Sonda di temperatura collegata alla centralina, fuori dalle zone.
+
+    Come i contatori di energia, si rilegge a ogni avvio dai file della
+    centralina e non si salva nella configurazione persistente.
+    """
+
+    # Identificativo stabile, entra nello unique_id: "outdoor_temperature".
+    sensor_id: str
+    # Nome dato dalla centralina, es. "Sonda Esterna".
+    name: str
+    register: RegisterDefinition
+    # Le temperature sono S16 nel catalogo: d'inverno la sonda esterna va
+    # sotto zero, e un grezzo senza segno farebbe -0,1 °C = 6553,5 °C.
+    signed: bool = True
+
+
+@dataclass(slots=True)
+class ControllerExtras:
+    """Quel che si ricava dall'archivio della centralina oltre alle zone."""
+
+    energy_counters: list[EnergyCounter] = field(default_factory=list)
+    outdoor_temperature: ControllerTemperature | None = None
+
+
+@dataclass(slots=True)
 class RuntimeConfig:
     """Full persistent runtime configuration."""
 

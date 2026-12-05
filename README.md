@@ -39,6 +39,7 @@ Custom integration Home Assistant per controllare e configurare impianti **Termo
 - import legacy da YAML
 - servizio `termogea.read_registers` per la diagnostica (vedi sotto)
 - **contatori di energia elettrica** della centralina come sensori in kWh, pronti per la scheda energia (vedi sotto)
+- **temperatura esterna** letta dalla sonda della centralina (vedi sotto)
 
 ### Trovare un registro che non e ancora mappato
 
@@ -223,6 +224,31 @@ Una lettura fallita lascia l'ultimo totale noto; se il contatore riparte da zero
 sostituita, o registro che si riavvolge) Home Assistant lo tratta come un nuovo ciclo e non perde i
 consumi. Se all'avvio l'archivio della centralina non si legge, l'integrazione parte lo stesso,
 senza sensori di energia e con un warning: tornano al riavvio successivo, con lo storico intatto.
+
+### Temperatura esterna
+
+Se la centralina ha una sonda esterna, l'integrazione la espone come sensore di temperatura
+(`device_class: temperature`, `state_class: measurement`, in °C), sul dispositivo centralina.
+E la stessa temperatura che la centralina usa per la termoregolazione.
+
+**Come viene trovata**, dall'archivio `telegea.tar` letto all'avvio insieme ai contatori (un solo
+download):
+
+- in `telegea.conf` ogni zona dichiara in `THC_TOUTD_REG_NAME` il registro della temperatura
+  esterna; si prende il nome piu frequente (conta anche `TFC_TEXT_REG_NAME` della curva
+  climatica). Sull'impianto di riferimento e `Temperature 21`, cioe **mod 1 reg 21**, una sonda a
+  filo della centralina;
+- se `telegea.conf` non lo dice, si usa la sonda che `friendly_names.json` etichetta come
+  "esterna" (`"header": "Sonda Esterna"`), da cui arriva comunque il nome mostrato
+  nell'attributo `sonda`;
+- il registro si cerca in `reg_list.txt` e, se manca, nel catalogo completo indicato da
+  `MODBUS_REGISTER_LIST`.
+
+**Sotto zero.** Il registro e con segno (S16), mentre la lettura generica dei registri e senza
+segno: -2,5 °C arriverebbe come 65511, cioe 6551,1 °C. Per questa sonda il valore si ricalcola dal
+grezzo col complemento a due, e regge anche il caso in cui `command.php` restituisca gia un numero
+negativo. `65535` e il "--" della centralina (sonda assente o non letta) e rende il sensore non
+disponibile; il prezzo e che -0,1 °C esatti risultano non disponibili per un ciclo.
 
 ### Comando stagione verso la centralina
 
