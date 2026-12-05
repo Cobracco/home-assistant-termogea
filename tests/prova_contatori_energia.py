@@ -170,6 +170,7 @@ class Finto:
         self.zones = []
         self.energy_counters = contatori
         self.energy_values = {}
+        self.outdoor_temperature = None
 
     collect = TermogeaDataUpdateCoordinator._collect_reads
     aggiorna = TermogeaDataUpdateCoordinator._update_energy_values

@@ -58,7 +58,7 @@ from .const import (
     SERVICE_SET_ZONE_ENABLED,
 )
 from .coordinator import TermogeaDataUpdateCoordinator
-from .models import EnergyCounter, RegisterDefinition, ZoneDefinition
+from .models import ControllerExtras, RegisterDefinition, ZoneDefinition
 from .policy import conditioning_is_cooling, evaluate_zone_policy, resolve_active_season
 from .storage_manager import TermogeaStorageManager
 from .zone_map import ZoneMapError
@@ -494,29 +494,30 @@ async def _backfill_fan_speed_registers(
         )
 
 
-async def _discover_energy_counters(client: TermogeaClient) -> list[EnergyCounter]:
-    """Trova i contatori di energia elettrica configurati sulla centralina.
+async def _discover_controller_extras(client: TermogeaClient) -> ControllerExtras:
+    """Trova contatori di energia e sonda esterna configurati sulla centralina.
 
     Si rileggono a ogni avvio invece di salvarli: la centralina e' la fonte di
-    verita', e un contatore aggiunto o tolto dal suo configuratore compare o
-    sparisce al riavvio successivo senza passare dal flusso opzioni.
+    verita', e un contatore o una sonda aggiunti o tolti dal suo configuratore
+    compaiono o spariscono al riavvio successivo senza passare dal flusso
+    opzioni. Un solo download di telegea.tar per entrambi.
 
-    Un errore qui non ferma l'integrazione: si parte senza sensori di energia,
-    con un warning. Il costo e' che, in quel caso, il sensore risulta non
-    piu' fornito fino al riavvio successivo; il suo storico resta.
+    Un errore qui non ferma l'integrazione: si parte senza questi sensori,
+    con un warning. Il costo e' che, in quel caso, risultano non piu' forniti
+    fino al riavvio successivo; il loro storico resta.
     """
     try:
-        counters = await client.async_fetch_energy_counters()
+        extras = await client.async_fetch_controller_extras()
     except TermogeaAuthError:
         raise
     except TermogeaApiError as err:
         _LOGGER.warning(
-            "Termogea: contatori di energia non letti dalla centralina (%s); "
-            "si parte senza sensori di energia",
+            "Termogea: contatori di energia e sonda esterna non letti dalla "
+            "centralina (%s); si parte senza questi sensori",
             err,
         )
-        return []
-    for counter in counters:
+        return ControllerExtras()
+    for counter in extras.energy_counters:
         _LOGGER.info(
             "Termogea: contatore di energia %s (%s) su mod %s reg %s, divisore %s",
             counter.counter_id,
@@ -525,7 +526,17 @@ async def _discover_energy_counters(client: TermogeaClient) -> list[EnergyCounte
             counter.register.reg,
             counter.register.scale,
         )
-    return counters
+    if extras.outdoor_temperature is not None:
+        sensor = extras.outdoor_temperature
+        _LOGGER.info(
+            "Termogea: sonda esterna (%s) su mod %s reg %s, divisore %s, con segno %s",
+            sensor.name,
+            sensor.register.mod,
+            sensor.register.reg,
+            sensor.register.scale,
+            sensor.signed,
+        )
+    return extras
 
 
 def _same_mod_reg(a: RegisterDefinition | None, b: RegisterDefinition | None) -> bool:
@@ -1272,7 +1283,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             # Dopo il mapping hvac_mode, da cui ricava la posizione: va in
             # fondo perche' senza il registro OnOff non ha un riferimento.
             await _backfill_fan_speed_registers(storage, client)
-        energy_counters = await _discover_energy_counters(client)
+        extras = await _discover_controller_extras(client)
     except TermogeaAuthError as err:
         raise ConfigEntryAuthFailed(str(err)) from err
     except TermogeaApiError as err:
@@ -1284,7 +1295,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         storage.config.zones,
         scan_interval,
         storage,
-        energy_counters,
+        extras.energy_counters,
+        extras.outdoor_temperature,
     )
     coordinator.config_entry = entry
     await coordinator.async_config_entry_first_refresh()

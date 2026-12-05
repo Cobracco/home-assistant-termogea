@@ -10,6 +10,7 @@ import json
 import logging
 import re
 import tarfile
+from collections import Counter
 from collections.abc import Mapping
 from http import HTTPStatus
 from typing import Any
@@ -24,6 +25,8 @@ from .const import (
     ZONE_SEASON_VALUE_WINTER,
 )
 from .models import (
+    ControllerExtras,
+    ControllerTemperature,
     EnergyCounter,
     GlobalConfig,
     RegisterDefinition,
@@ -802,8 +805,129 @@ class TermogeaClient:
         counters.sort(key=lambda counter: (counter.register.mod, counter.register.reg))
         return counters
 
-    async def async_fetch_energy_counters(self) -> list[EnergyCounter]:
-        """Leggi dalla centralina i contatori di energia elettrica configurati."""
+    @staticmethod
+    def _parse_reg_signedness(raw_text: str) -> dict[str, bool]:
+        """Colonna "Signed" del catalogo registri: nome normalizzato -> con segno.
+
+        _parse_reg_list non la conserva, e per le temperature delle zone non
+        serve (dentro casa non si va sotto zero). Per la sonda esterna si'.
+        """
+        signedness: dict[str, bool] = {}
+        for line in raw_text.splitlines()[1:]:
+            parts = line.strip().split("\t")
+            if len(parts) < 8:
+                continue
+            name = parts[3].strip()
+            if name:
+                signedness[TermogeaClient._normalize_register_name(name)] = (
+                    parts[6].strip().upper() == "S"
+                )
+        return signedness
+
+    @staticmethod
+    def _safe_load_ini(raw_text: str | None) -> configparser.ConfigParser | None:
+        if not raw_text:
+            return None
+        try:
+            return TermogeaClient._load_ini(raw_text)
+        except configparser.Error:
+            return None
+
+    @staticmethod
+    def _outdoor_temperature_register_name(
+        conf_raw: str | None,
+        friendly_raw: str | None,
+    ) -> tuple[str, str] | None:
+        """Nome di catalogo della sonda esterna e nome da mostrare.
+
+        La fonte principale e' telegea.conf: ogni zona dichiara in
+        THC_TOUTD_REG_NAME il registro della temperatura esterna che usa la
+        termoregolazione (sull'impianto di casa 'Temperature 21' in otto zone
+        su dodici, vuoto nelle altre). Si prende il nome piu' frequente; conta
+        anche TFC_TEXT_REG_NAME della curva climatica, se compilato.
+
+        Ripiego: friendly_names.json, dove la pagina sonde della centralina
+        etichetta lo stesso registro ("nameDB": "Temperature 21", "header":
+        "Sonda Esterna"). Da li' arriva comunque il nome da mostrare.
+        """
+        sensors: list[dict[str, Any]] = []
+        if friendly_raw:
+            try:
+                friendly = json.loads(friendly_raw)
+            except (TypeError, ValueError):
+                friendly = None
+            if isinstance(friendly, dict) and isinstance(friendly.get("sensors"), list):
+                sensors = [item for item in friendly["sensors"] if isinstance(item, dict)]
+
+        votes: Counter[str] = Counter()
+        parser = TermogeaClient._safe_load_ini(conf_raw)
+        if parser is not None:
+            for section_name in parser.sections():
+                section = parser[section_name]
+                if section_name.lower().startswith("thcontrol"):
+                    value = TermogeaClient._strip_quotes(section.get("THC_TOUTD_REG_NAME"))
+                elif section_name.lower() == "tflowcalc":
+                    value = TermogeaClient._strip_quotes(section.get("TFC_TEXT_REG_NAME"))
+                else:
+                    continue
+                if value:
+                    votes[value] += 1
+
+        register_name = votes.most_common(1)[0][0] if votes else ""
+        if not register_name:
+            for item in sensors:
+                header = str(item.get("header", ""))
+                name_db = str(item.get("nameDB", "")).strip()
+                if name_db and "ESTERN" in header.upper():
+                    register_name = name_db
+                    break
+        if not register_name:
+            return None
+
+        display_name = "Temperatura esterna"
+        wanted = TermogeaClient._normalize_register_name(register_name)
+        for item in sensors:
+            name_db = str(item.get("nameDB", "")).strip()
+            header = str(item.get("header", "")).strip()
+            if header and TermogeaClient._normalize_register_name(name_db) == wanted:
+                display_name = header
+                break
+        return register_name, display_name
+
+    @staticmethod
+    def _resolve_controller_temperature(
+        sensor_id: str,
+        register_name: str,
+        display_name: str,
+        reg_list_raws: list[str],
+    ) -> ControllerTemperature | None:
+        """Cerca il registro nei cataloghi, nell'ordine dato."""
+        for raw_text in reg_list_raws:
+            catalog = TermogeaClient._parse_reg_list(raw_text)
+            found = TermogeaClient._find_register_entry_by_names(catalog, [register_name])
+            if found is None:
+                continue
+            definition, _mode = found
+            signedness = TermogeaClient._parse_reg_signedness(raw_text)
+            return ControllerTemperature(
+                sensor_id=sensor_id,
+                name=display_name,
+                register=RegisterDefinition(
+                    mod=definition.mod,
+                    reg=definition.reg,
+                    scale=definition.scale,
+                    precision=definition.precision,
+                ),
+                signed=signedness.get(
+                    TermogeaClient._normalize_register_name(register_name), True
+                ),
+            )
+        return None
+
+    async def _async_read_controller_archive(
+        self, *names: str
+    ) -> dict[str, str | None]:
+        """Scarica telegea.tar e restituisce i file richiesti (None se assenti)."""
         bundle_bytes = await self.async_download_controller_file(
             "/media/data/config/telegea.tar"
         )
@@ -824,14 +948,59 @@ class TermogeaClient:
             return member.read().decode(errors="ignore")
 
         try:
-            info_raw = _read_member(".info.json")
-            reg_list_raw = _read_member("reg_list.txt")
-            friendly_raw = _read_member("friendly_names.json")
+            return {name: _read_member(name) for name in names}
         finally:
             archive.close()
 
+    async def async_fetch_controller_extras(self) -> ControllerExtras:
+        """Contatori di energia e sonda esterna, da un solo download dell'archivio."""
+        files = await self._async_read_controller_archive(
+            ".info.json", "reg_list.txt", "friendly_names.json", "telegea.conf"
+        )
+        reg_list_raw = files["reg_list.txt"]
+        friendly_raw = files["friendly_names.json"]
+        conf_raw = files["telegea.conf"]
+
         catalog = self._parse_reg_list(reg_list_raw) if reg_list_raw else {}
-        return self._parse_energy_counters(info_raw, catalog, friendly_raw)
+        counters = self._parse_energy_counters(files[".info.json"], catalog, friendly_raw)
+
+        outdoor: ControllerTemperature | None = None
+        choice = self._outdoor_temperature_register_name(conf_raw, friendly_raw)
+        if choice is not None:
+            register_name, display_name = choice
+            raws = [reg_list_raw] if reg_list_raw else []
+            outdoor = self._resolve_controller_temperature(
+                "outdoor_temperature", register_name, display_name, raws
+            )
+            if outdoor is None:
+                # Come in async_fetch_controller_bootstrap: reg_list.txt elenca
+                # solo una parte dei registri, il catalogo completo sta nel
+                # file indicato da MODBUS_REGISTER_LIST.
+                parser = self._safe_load_ini(conf_raw)
+                generic = (
+                    parser["generic"]
+                    if parser is not None and parser.has_section("generic")
+                    else {}
+                )
+                mb_path = self._strip_quotes(generic.get("MODBUS_REGISTER_LIST", ""))
+                if mb_path:
+                    try:
+                        mb_raw = (
+                            await self.async_download_controller_file(mb_path)
+                        ).decode(errors="ignore")
+                    except TermogeaApiError:
+                        mb_raw = None
+                    if mb_raw:
+                        outdoor = self._resolve_controller_temperature(
+                            "outdoor_temperature", register_name, display_name, [mb_raw]
+                        )
+            if outdoor is None:
+                _LOGGER.warning(
+                    "Termogea: la sonda esterna e' %r ma il registro non e' nel "
+                    "catalogo, nessun sensore di temperatura esterna",
+                    register_name,
+                )
+        return ControllerExtras(energy_counters=counters, outdoor_temperature=outdoor)
 
     def _parse_schedule_rules(
         self,

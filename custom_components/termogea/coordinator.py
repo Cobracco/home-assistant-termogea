@@ -17,7 +17,13 @@ from .const import (
     SEASON_SUMMER,
     SEASON_WINTER,
 )
-from .models import EnergyCounter, RegisterDefinition, ZoneDefinition, ZoneSnapshot
+from .models import (
+    ControllerTemperature,
+    EnergyCounter,
+    RegisterDefinition,
+    ZoneDefinition,
+    ZoneSnapshot,
+)
 from .policy import compute_dew_point
 
 _LOGGER = logging.getLogger(__name__)
@@ -35,6 +41,14 @@ _FIELD_FAN_SPEED = "fan_speed"
 # energia. Non e' una zona: il ciclo sulle zone non la vede mai, e i valori si
 # raccolgono a parte in energy_values.
 _ENERGY_COUNTERS_KEY = "_contatori_energia"
+# Stessa idea per le sonde della centralina che non appartengono a una zona.
+_CONTROLLER_KEY = "_centralina"
+_FIELD_OUTDOOR_TEMPERATURE = "outdoor_temperature"
+# Grezzi che la centralina usa per "sonda assente o non letta": la sua pagina
+# di controllo mostra "--" per 65535. -1 e' lo stesso valore se command.php lo
+# restituisse gia' con segno. Il prezzo e' che -0,1 °C esatti risultano non
+# disponibili per un ciclo.
+_TEMPERATURE_INVALID_RAW = (65535, -1)
 
 
 class TermogeaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ZoneSnapshot]]):
@@ -48,6 +62,7 @@ class TermogeaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ZoneSnapshot
         scan_interval: int,
         storage: TermogeaStorageManager,
         energy_counters: list[EnergyCounter] | None = None,
+        outdoor_temperature: ControllerTemperature | None = None,
     ) -> None:
         super().__init__(
             hass,
@@ -64,6 +79,9 @@ class TermogeaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ZoneSnapshot
         # non compare, e il suo sensore resta non disponibile.
         self.energy_counters: list[EnergyCounter] = list(energy_counters or [])
         self.energy_values: dict[str, float] = {}
+        # Sonda esterna della centralina e ultimo valore letto (°C).
+        self.outdoor_temperature: ControllerTemperature | None = outdoor_temperature
+        self.outdoor_temperature_value: float | None = None
         # Stagione operativa osservata dai registri season per-zona (caldo/freddo).
         # None finche' non e' stata letta almeno una volta.
         self.observed_season: str | None = None
@@ -127,7 +145,52 @@ class TermogeaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ZoneSnapshot
             # Un registro per contatore nello stesso batch delle zone: di
             # solito nessuna richiesta HTTP in piu'.
             reads.append((_ENERGY_COUNTERS_KEY, counter.counter_id, counter.register))
+        if self.outdoor_temperature is not None:
+            reads.append(
+                (
+                    _CONTROLLER_KEY,
+                    _FIELD_OUTDOOR_TEMPERATURE,
+                    self.outdoor_temperature.register,
+                )
+            )
         return reads
+
+    @staticmethod
+    def _controller_temperature_value(
+        sensor: ControllerTemperature, raw: int | None
+    ) -> float | None:
+        """Porta il grezzo di una sonda della centralina in °C.
+
+        Il valore scalato di async_read_registers non basta: e' calcolato sul
+        grezzo senza segno, quindi -2,5 °C (65511) diventerebbe 6551,1 °C. Qui
+        si rifa' il conto dal grezzo, col complemento a due sui registri S16.
+        Funziona anche se command.php restituisse gia' numeri negativi.
+        """
+        if raw is None or raw in _TEMPERATURE_INVALID_RAW:
+            return None
+        if sensor.signed and raw > 32767:
+            raw -= 65536
+        register = sensor.register
+        return round(raw / register.scale, register.precision)
+
+    def _update_outdoor_temperature(
+        self,
+        values: dict[tuple[str, str], tuple[int | None, float | None]],
+    ) -> None:
+        """Aggiorna la temperatura esterna dai valori letti.
+
+        Lettura non arrivata (richiesta fallita) -> resta l'ultimo valore, come
+        per le zone. Lettura arrivata ma nulla o "--" -> la centralina dice che
+        la sonda non risponde, e il sensore diventa non disponibile.
+        """
+        sensor = self.outdoor_temperature
+        if sensor is None:
+            return
+        result = values.get((_CONTROLLER_KEY, _FIELD_OUTDOOR_TEMPERATURE))
+        if result is None:
+            return
+        raw, _value = result
+        self.outdoor_temperature_value = self._controller_temperature_value(sensor, raw)
 
     def _update_energy_values(
         self,
@@ -444,6 +507,7 @@ class TermogeaDataUpdateCoordinator(DataUpdateCoordinator[dict[str, ZoneSnapshot
 
             self._update_observed_season(values)
             self._update_energy_values(values)
+            self._update_outdoor_temperature(values)
 
             snapshots: dict[str, ZoneSnapshot] = {}
             for zone in self.zones:
