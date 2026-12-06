@@ -126,7 +126,45 @@ Punti importanti del comportamento:
 - prima di scrivere viene mostrata un'**anteprima** con l'elenco puntuale dei cambiamenti;
 - se il salvataggio riesce ma la centralina non risponde, il pannello lo dice invece di dichiarare il successo.
 
-Il pannello usa tre comandi websocket (`termogea/get_config`, `termogea/set_zone_setpoints`, `termogea/set_zone_options`), tutti riservati agli amministratori.
+### Fasce orarie
+
+Sotto la griglia c'e' la scheda **Fasce orarie** della stagione scelta: un grafico della settimana
+(un colore per modo, a righe dove non c'e' nessuna fascia) e l'elenco delle fasce, ognuna con nome,
+giorni, ora di inizio e di fine e modo (Eco, Comfort, Notte, Assenza, Spento). Le fasce valgono per
+tutte le zone che non hanno fasce proprie (quelle si gestiscono ancora dalle opzioni).
+
+Regole, uguali nel grafico e nella policy (una prova le confronta minuto per minuto):
+
+- la **fine e' esclusa**: con Giorno 07-23 e Notte 23-07, alle 23:00 in punto e' gia' notte;
+- una fascia che **passa la mezzanotte** conta nel giorno in cui inizia: "venerdi' 23:00-07:00" va
+  da venerdi' sera a sabato mattina;
+- inizio uguale alla fine vuol dire **tutto il giorno**;
+- dove due fasce si **sovrappongono** vale quella piu' in alto nell'elenco (una fascia nuova si aggiunge
+  in cima); dove non ce n'e' nessuna vale il modo di ripiego (`auto_fallback_mode`, di solito Eco).
+
+Il pannello segnala le fasce che non valgono mai perche' coperte da quelle sopra, le sovrapposizioni e
+i buchi. Al salvataggio la policy si riapplica subito alle zone che cambiano fascia.
+
+**Cosa fa ogni modo su una zona abitata** (una sua persona assegnata e' in casa; per una zona comune basta qualcuno in casa):
+
+| Fascia | Zona senza presenza | Zona con il sensore di presenza attivo |
+|---|---|---|
+| Eco (o nessuna fascia) | Eco | Comfort |
+| Comfort | Comfort | Comfort |
+| **Notte** | **Notte** | **Notte** |
+| Assenza | spenta (setpoint Assenza) | spenta (setpoint Assenza) |
+| Spento | spenta | spenta |
+
+Nella **Notte** il sensore di presenza non porta piu' la stanza in Comfort: di notte lo fa scattare chi
+dorme. Fino alla 0.2.11 la Notte era solo un'etichetta (le zone abitate restavano in Eco e la presenza
+le portava in Comfort, anche alle 3 di notte). Una temperatura forzata a mano vince sulle fasce Eco,
+Comfort e Notte (non su Assenza e Spento, come prima); a casa vuota valgono le regole di conservazione di sempre.
+
+Il **cambio di fascia** arriva sulla centralina all'ora giusta: ogni minuto l'integrazione confronta il
+modo di ogni zona con quello del minuto prima e riapplica la policy solo alle zone cambiate. Prima il
+passaggio arrivava solo al primo cambio di stato di una persona o di un sensore di presenza.
+
+Il pannello usa quattro comandi websocket (`termogea/get_config`, `termogea/set_zone_setpoints`, `termogea/set_zone_options`, `termogea/set_schedule`), tutti riservati agli amministratori.
 
 Restano nel flusso delle opzioni la connessione alla centralina, l'import e il mapping tecnico dei registri.
 

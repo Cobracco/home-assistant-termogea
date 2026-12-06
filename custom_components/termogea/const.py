@@ -28,6 +28,9 @@ DATA_CLIENT = "client"
 DATA_COORDINATOR = "coordinator"
 DATA_ZONE_MAP = "zone_map"
 DATA_STORAGE = "storage"
+# Modo che le fasce orarie davano a ogni zona all'ultimo controllo: serve a
+# riapplicare la policy solo quando una fascia cambia (vedi __init__.py).
+DATA_SCHEDULE_MODES = "schedule_modes"
 
 SERVICE_IMPORT_LEGACY_YAML = "import_legacy_yaml"
 SERVICE_IMPORT_CONTROLLER_CONFIG = "import_controller_config"
