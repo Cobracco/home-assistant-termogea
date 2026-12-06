@@ -12,6 +12,7 @@ significa comandare l'impianto di casa.
 from __future__ import annotations
 
 import logging
+import re
 from copy import deepcopy
 from typing import Any
 
@@ -22,13 +23,22 @@ from homeassistant.core import HomeAssistant
 
 from .const import (
     ATTR_ZONE_ID,
+    DATA_COORDINATOR,
+    DATA_SCHEDULE_MODES,
     DATA_STORAGE,
     DOMAIN,
+    GLOBAL_MODE_AWAY,
+    GLOBAL_MODE_COMFORT,
+    GLOBAL_MODE_ECO,
+    GLOBAL_MODE_NIGHT,
+    GLOBAL_MODE_OFF,
     SEASON_MODE_SUMMER,
     SEASON_MODE_WINTER,
     SERVICE_APPLY_ZONE_POLICY,
+    WEEKDAY_OPTIONS,
 )
-from .models import GlobalConfig, ZoneDefinition
+from .models import GlobalConfig, ScheduleRule, ZoneDefinition
+from .policy import resolve_active_mode, resolve_active_season, schedule_modes
 from .storage_manager import TermogeaStorageManager
 
 _LOGGER = logging.getLogger(__name__)
@@ -161,6 +171,11 @@ def _global_payload(storage: TermogeaStorageManager) -> dict[str, Any]:
         "dewpoint_protection_enabled": config.dewpoint_protection_enabled,
         "dewpoint_margin": config.dewpoint_margin,
         "schedule_enabled": config.schedule_enabled,
+        "auto_fallback_mode": config.auto_fallback_mode,
+        "schedules": {
+            season: [rule.as_dict() for rule in _season_rules(config, season)]
+            for season in (SEASON_MODE_WINTER, SEASON_MODE_SUMMER)
+        },
         "winter": {
             "comfort": config.winter_comfort_temp,
             "eco": config.winter_eco_temp,
@@ -176,6 +191,102 @@ def _global_payload(storage: TermogeaStorageManager) -> dict[str, Any]:
             "inactive": config.summer_inactive_temp,
         },
     }
+
+
+# Modi che una fascia puo' avere dal pannello. Niente "auto": dentro una fascia
+# significherebbe "chiedi alle fasce", cioe' un giro a vuoto.
+SCHEDULE_MODES = (
+    GLOBAL_MODE_ECO,
+    GLOBAL_MODE_COMFORT,
+    GLOBAL_MODE_NIGHT,
+    GLOBAL_MODE_AWAY,
+    GLOBAL_MODE_OFF,
+)
+MAX_SCHEDULE_RULES = 24
+_HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+def _hhmm(value: Any) -> str:
+    """Ora nel formato HH:MM a 24 ore, l'unico che policy._parse_hhmm capisce."""
+    text = str(value).strip()
+    if not _HHMM.match(text):
+        raise vol.Invalid(f"ora non valida: {value!r} (serve HH:MM)")
+    return text
+
+
+def _days(value: Any) -> list[str]:
+    """Giorni validi, senza doppioni, nell'ordine della settimana."""
+    if not isinstance(value, list) or not value:
+        raise vol.Invalid("serve almeno un giorno")
+    unknown = [day for day in value if day not in WEEKDAY_OPTIONS]
+    if unknown:
+        raise vol.Invalid(f"giorni sconosciuti: {unknown}")
+    return [day for day in WEEKDAY_OPTIONS if day in value]
+
+
+_RULE_SCHEMA = vol.Schema(
+    {
+        vol.Optional("rule_id"): vol.Any(None, str),
+        vol.Required("name"): vol.All(str, vol.Length(min=1, max=40)),
+        vol.Required("days"): _days,
+        vol.Required("start"): _hhmm,
+        vol.Required("end"): _hhmm,
+        vol.Required("mode"): vol.In(SCHEDULE_MODES),
+    }
+)
+
+
+def _season_rules(config: GlobalConfig, season: str) -> list[ScheduleRule]:
+    """Fasce globali in vigore in una stagione.
+
+    Stessa regola di policy._global_schedule_rules_for_season: se la lista
+    della stagione e' vuota vale quella generica (eredita' delle versioni
+    precedenti). Il pannello deve mostrare cio' che la policy usa davvero.
+    """
+    rules = (
+        config.schedule_rules_summer
+        if season == SEASON_MODE_SUMMER
+        else config.schedule_rules_winter
+    )
+    return list(rules) if rules else list(config.schedule_rules)
+
+
+def _build_rules(raw_rules: list[dict[str, Any]]) -> list[ScheduleRule]:
+    """Trasforma le fasce ricevute in ScheduleRule con id unici.
+
+    L'id lo usano ancora i form delle opzioni per scegliere la fascia da
+    modificare: quelle esistenti lo conservano, le nuove ne ricevono uno.
+    """
+    # Gli id gia' esistenti si prenotano prima: una fascia nuova chiamata
+    # "Night" non deve rubare l'id "night" a una fascia esistente piu' in basso.
+    # Un id ripetuto vale solo per la prima fascia che lo porta.
+    ids: list[str] = []
+    for raw in raw_rules:
+        rule_id = (raw.get("rule_id") or "").strip()
+        ids.append(rule_id if rule_id and rule_id not in ids else "")
+    taken = {rule_id for rule_id in ids if rule_id}
+
+    rules: list[ScheduleRule] = []
+    for raw, rule_id in zip(raw_rules, ids):
+        if not rule_id:
+            base = re.sub(r"[^a-z0-9]+", "_", raw["name"].lower()).strip("_") or "fascia"
+            rule_id = base
+            suffix = 2
+            while rule_id in taken:
+                rule_id = f"{base}_{suffix}"
+                suffix += 1
+            taken.add(rule_id)
+        rules.append(
+            ScheduleRule(
+                rule_id=rule_id,
+                name=raw["name"].strip(),
+                days=list(raw["days"]),
+                start=raw["start"],
+                end=raw["end"],
+                mode=raw["mode"],
+            )
+        )
+    return rules
 
 
 def _entries(hass: HomeAssistant) -> dict[str, dict]:
@@ -262,11 +373,24 @@ async def ws_get_config(
         )
         return
     entry_id, storage = resolved
+    coordinator = _entries(hass)[entry_id].get(DATA_COORDINATOR)
+    observed_season = getattr(coordinator, "observed_season", None)
     connection.send_result(
         msg["id"],
         {
             "entry_id": entry_id,
             "global": _global_payload(storage),
+            # Modo che le fasce danno adesso (globale e per zona), per far
+            # vedere nel pannello in che fascia si e'.
+            "active_mode": resolve_active_mode(
+                storage.config.global_config, None, observed_season
+            ),
+            "active_season": resolve_active_season(
+                storage.config.global_config, observed_season
+            ),
+            "zone_modes": schedule_modes(
+                storage.config.global_config, storage.config.zones, observed_season
+            ),
             "zones": [
                 _zone_payload(zone, storage.config.global_config)
                 for zone in storage.config.zones
@@ -525,8 +649,91 @@ async def ws_set_zone_options(
     )
 
 
+def _apply_season_rules(
+    config: GlobalConfig, season: str, rules: list[ScheduleRule]
+) -> None:
+    """Scrive le fasce di una stagione, come fanno i form delle opzioni.
+
+    La lista generica schedule_rules resta allineata a quella invernale per
+    compatibilita' con le versioni precedenti (config_flow fa lo stesso).
+    """
+    if season == SEASON_MODE_SUMMER:
+        config.schedule_rules_summer = rules
+    else:
+        config.schedule_rules_winter = rules
+    if season == SEASON_MODE_WINTER or not config.schedule_rules:
+        config.schedule_rules = list(config.schedule_rules_winter)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "termogea/set_schedule",
+        vol.Optional("entry_id"): str,
+        vol.Required("season"): vol.In([SEASON_MODE_WINTER, SEASON_MODE_SUMMER]),
+        vol.Required("rules"): vol.All(
+            [_RULE_SCHEMA], vol.Length(max=MAX_SCHEDULE_RULES)
+        ),
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_set_schedule(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Sostituisce le fasce globali di una stagione con quelle del pannello.
+
+    Si manda l'elenco intero, nell'ordine voluto: l'ordine conta, perche' dove
+    due fasce si sovrappongono vale la prima. Dopo il salvataggio si
+    riapplica subito la policy alle zone il cui modo cambia adesso, senza
+    aspettare il controllo al minuto.
+    """
+    resolved = _storage_for(hass, msg.get("entry_id"))
+    if resolved is None:
+        connection.send_error(
+            msg["id"],
+            "not_found",
+            "Nessun impianto Termogea caricato, o entry_id non valido.",
+        )
+        return
+    entry_id, storage = resolved
+    entry_data = _entries(hass)[entry_id]
+
+    rules = _build_rules(msg["rules"])
+    global_config = storage.config.global_config
+    _apply_season_rules(global_config, msg["season"], rules)
+    await storage.async_update_global_config(global_config)
+
+    coordinator = entry_data.get(DATA_COORDINATOR)
+    observed_season = getattr(coordinator, "observed_season", None)
+    current = schedule_modes(global_config, storage.config.zones, observed_season)
+    previous = entry_data.get(DATA_SCHEDULE_MODES, {})
+    changed = [zone_id for zone_id, mode in current.items() if previous.get(zone_id) != mode]
+    # La fotografia si aggiorna PRIMA di applicare: il controllo al minuto
+    # potrebbe scattare mentre si scrive sulla centralina e riapplicherebbe
+    # le stesse zone una seconda volta.
+    entry_data[DATA_SCHEDULE_MODES] = dict(current)
+    apply_failed = await _async_apply_zones(hass, changed) if changed else []
+    for zone_id in apply_failed:
+        # Fuori dalla fotografia: il controllo al minuto ritentera'.
+        entry_data.get(DATA_SCHEDULE_MODES, {}).pop(zone_id, None)
+
+    connection.send_result(
+        msg["id"],
+        {
+            "season": msg["season"],
+            "rules": [rule.as_dict() for rule in rules],
+            "zones_changed": changed,
+            "modes": current,
+            "apply_failed": apply_failed,
+        },
+    )
+
+
 def async_register_websocket_api(hass: HomeAssistant) -> None:
     """Register the panel websocket commands once."""
     websocket_api.async_register_command(hass, ws_get_config)
     websocket_api.async_register_command(hass, ws_set_zone_setpoints)
     websocket_api.async_register_command(hass, ws_set_zone_options)
+    websocket_api.async_register_command(hass, ws_set_schedule)

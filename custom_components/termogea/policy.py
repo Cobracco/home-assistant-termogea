@@ -75,6 +75,28 @@ def _parse_hhmm(value: str) -> time:
     return time(hour=int(hour), minute=int(minute))
 
 
+def schedule_rule_matches(rule, weekday: str, previous_weekday: str, current: time) -> bool:
+    """Dice se una fascia vale in un certo giorno e a una certa ora.
+
+    - Fine esclusa: con giorno 07-23 e notte 23-07, alle 23:00 e' gia' notte
+      e alle 07:00 e' gia' giorno. Con la fine inclusa le due fasce si
+      sovrapponevano proprio sul minuto del cambio.
+    - Fascia che passa la mezzanotte: i giorni sono quelli in cui INIZIA.
+      Una notte "ven 23:00-07:00" copre da venerdi' sera a sabato mattina,
+      non il venerdi' mattina.
+    - Inizio uguale alla fine: tutto il giorno.
+    """
+    start = _parse_hhmm(rule.start)
+    end = _parse_hhmm(rule.end)
+    if start == end:
+        return weekday in rule.days
+    if start < end:
+        return weekday in rule.days and start <= current < end
+    if current >= start:
+        return weekday in rule.days
+    return current < end and previous_weekday in rule.days
+
+
 def resolve_active_season(
     settings: GlobalConfig,
     observed_season: str | None = None,
@@ -208,12 +230,19 @@ def _active_manual_override_target(zone: ZoneDefinition) -> float | None:
     return float(zone.manual_override_temp)
 
 
+_WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+
 def resolve_active_mode(
     settings: GlobalConfig,
     zone: ZoneDefinition | None = None,
     observed_season: str | None = None,
+    now=None,
 ) -> str:
-    """Resolve the effective active mode including schedule."""
+    """Resolve the effective active mode including schedule.
+
+    `now` serve alle prove; di norma e' l'ora locale di Home Assistant.
+    """
     mode = settings.global_mode.lower()
     if mode != GLOBAL_MODE_AUTO:
         return mode
@@ -229,28 +258,38 @@ def resolve_active_mode(
     if not schedule_enabled:
         return settings.auto_fallback_mode
 
-    now = dt_util.now()
-    weekday = now.strftime("%a").lower()[:3]
+    if now is None:
+        now = dt_util.now()
+    # Dal numero del giorno e non da strftime("%a"), che dipende dal locale
+    # del processo: se un giorno fosse italiano darebbe "lun" e nessuna fascia
+    # varrebbe piu'.
+    weekday = _WEEKDAYS[now.weekday()]
+    previous_weekday = _WEEKDAYS[(now.weekday() - 1) % 7]
     current = now.time()
-    if zone is not None and zone.custom_schedule:
-        zone_rules = _zone_schedule_rules_for_season(zone, active_season)
-        schedule_rules = zone_rules or _global_schedule_rules_for_season(settings, active_season)
-    else:
-        schedule_rules = _global_schedule_rules_for_season(settings, active_season)
 
     for rule in schedule_rules:
-        if weekday not in rule.days:
-            continue
-        start = _parse_hhmm(rule.start)
-        end = _parse_hhmm(rule.end)
-        if start <= end:
-            if start <= current <= end:
-                return rule.mode
-        else:
-            if current >= start or current <= end:
-                return rule.mode
+        if schedule_rule_matches(rule, weekday, previous_weekday, current):
+            return rule.mode
 
     return settings.auto_fallback_mode
+
+
+def schedule_modes(
+    settings: GlobalConfig,
+    zones: list[ZoneDefinition],
+    observed_season: str | None = None,
+    now=None,
+) -> dict[str, str]:
+    """Modo che le fasce danno a ogni zona in questo momento.
+
+    Serve a capire quando una fascia cambia: confrontando due fotografie si
+    riapplica la policy solo se qualcosa e' davvero cambiato, invece di
+    riscrivere ogni minuto i setpoint di tutte le zone sulla centralina.
+    """
+    return {
+        zone.zone_id: resolve_active_mode(settings, zone, observed_season, now)
+        for zone in zones
+    }
 
 
 def evaluate_zone_policy(
@@ -428,8 +467,38 @@ def _evaluate_zone_policy_core(
             active_mode=active_mode,
         )
 
-    # Local presence has operational priority: if a zone is eligible and its
-    # room sensor is active, force comfort target regardless of eco/night mode.
+    # Fascia Notte: tutte le zone abitate scendono alla temperatura Notte,
+    # ANCHE con il sensore di presenza attivo. Prima la notte era solo
+    # un'etichetta: chi era in casa restava in Eco e la presenza portava la
+    # stanza in Comfort, e di notte il sensore della camera lo fa scattare chi
+    # dorme (il 05/12/2026 una camera e' rimasta in Comfort per 4 ore e mezza).
+    # Scelta dell'utente il 06/12/2026: notte ovunque; chi resta alzato tardi
+    # sposta la fascia.
+    if active_mode == GLOBAL_MODE_NIGHT:
+        return PolicyDecision(
+            assigned_people_present=assigned_people_present,
+            presence_detected=presence_detected,
+            zone_enabled=True,
+            policy_reason="schedule_night",
+            effective_target=_seasonal_zone_target(zone, settings, active_season, GLOBAL_MODE_NIGHT),
+            active_mode=active_mode,
+        )
+
+    # Fascia Comfort: tutte le zone abitate in Comfort, senza aspettare il
+    # sensore di presenza. Senza questo caso una fascia Comfort non avrebbe
+    # fatto nulla (le zone abitate restavano in Eco).
+    if active_mode == GLOBAL_MODE_COMFORT:
+        return PolicyDecision(
+            assigned_people_present=assigned_people_present,
+            presence_detected=presence_detected,
+            zone_enabled=True,
+            policy_reason="schedule_comfort",
+            effective_target=_seasonal_zone_target(zone, settings, active_season, GLOBAL_MODE_COMFORT),
+            active_mode=active_mode,
+        )
+
+    # Fascia Eco (il giorno) o nessuna fascia: la presenza locale porta la
+    # stanza in Comfort, altrimenti Eco.
     if presence_detected:
         return PolicyDecision(
             assigned_people_present=assigned_people_present,
@@ -440,11 +509,8 @@ def _evaluate_zone_policy_core(
             active_mode=active_mode,
         )
 
-    # Expected behavior:
-    # - at least one assigned person in home => zone in ECO
-    # - local presence active => zone in COMFORT
-    # Global schedule/mode keeps being exposed as metadata, but does not
-    # downgrade eligible occupied zones to night/away temperatures.
+    # Zona abitata, fascia Eco o nessuna fascia, nessuna presenza locale: Eco.
+    # (Assenza e Spento sono gestiti piu' sopra, Notte e Comfort anche.)
     return PolicyDecision(
         assigned_people_present=assigned_people_present,
         presence_detected=presence_detected,

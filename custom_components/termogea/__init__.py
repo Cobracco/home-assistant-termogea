@@ -20,7 +20,10 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady,
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.event import (
+    async_track_state_change_event,
+    async_track_time_change,
+)
 
 from .api import (
     READ_BATCH_SIZE,
@@ -37,6 +40,7 @@ from .const import (
     CONF_ZONE_MAP_PATH,
     DATA_CLIENT,
     DATA_COORDINATOR,
+    DATA_SCHEDULE_MODES,
     DATA_STORAGE,
     DEFAULT_REQUEST_TIMEOUT,
     DEFAULT_SCAN_INTERVAL,
@@ -59,7 +63,12 @@ from .const import (
 )
 from .coordinator import TermogeaDataUpdateCoordinator
 from .models import ControllerExtras, RegisterDefinition, ZoneDefinition
-from .policy import conditioning_is_cooling, evaluate_zone_policy, resolve_active_season
+from .policy import (
+    conditioning_is_cooling,
+    evaluate_zone_policy,
+    resolve_active_season,
+    schedule_modes,
+)
 from .storage_manager import TermogeaStorageManager
 from .zone_map import ZoneMapError
 
@@ -72,6 +81,7 @@ from .zone_map import ZoneMapError
 
 _LOGGER = logging.getLogger(__name__)
 ENTRY_POLICY_LISTENER_UNSUB = "policy_listener_unsub"
+ENTRY_SCHEDULE_LISTENER_UNSUB = "schedule_listener_unsub"
 
 
 def _zone_identifiers(entry_id: str, zone_id: str) -> tuple[str, ...]:
@@ -1342,6 +1352,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             len(tracked_policy_entities),
         )
 
+    _setup_schedule_listener(hass, entry, storage, coordinator)
+
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _sync_zone_device_names(hass, entry, storage.config.zones)
     _sync_controller_device_name(hass, entry)
@@ -1372,11 +1384,82 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
         entry_data = hass.data[DOMAIN].get(entry.entry_id, {})
-        unsub = entry_data.get(ENTRY_POLICY_LISTENER_UNSUB)
-        if unsub:
-            unsub()
+        for key in (ENTRY_POLICY_LISTENER_UNSUB, ENTRY_SCHEDULE_LISTENER_UNSUB):
+            unsub = entry_data.get(key)
+            if unsub:
+                unsub()
         hass.data[DOMAIN].pop(entry.entry_id, None)
     return unload_ok
+
+
+def _setup_schedule_listener(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    storage: TermogeaStorageManager,
+    coordinator: TermogeaDataUpdateCoordinator,
+) -> None:
+    """Riapplica la policy alle zone la cui fascia oraria e' appena cambiata.
+
+    Una fascia cambia il modo senza che cambi alcuno stato di Home Assistant:
+    prima il passaggio giorno/notte arrivava sulla centralina solo al primo
+    movimento di una persona o di un sensore di presenza, cioe' a caso. Ogni
+    minuto (al secondo 0, e la fine delle fasce e' esclusa: alle 23:00 in punto
+    e' gia' notte) si confronta il modo di ogni zona con quello del controllo
+    precedente e si riapplica la policy solo alle zone cambiate, una alla
+    volta: riscrivere ogni minuto tutti i setpoint caricherebbe per niente la
+    centralina, che e' un server PHP lento.
+
+    La fotografia sta in hass.data perche' anche il pannello la aggiorna dopo
+    aver salvato le fasce, cosi' una zona non viene riapplicata due volte.
+    """
+    entry_data = hass.data[DOMAIN][entry.entry_id]
+
+    def _modes() -> dict[str, str]:
+        return schedule_modes(
+            storage.config.global_config,
+            storage.config.zones,
+            coordinator.observed_season,
+        )
+
+    entry_data[DATA_SCHEDULE_MODES] = _modes()
+
+    async def _async_apply(zone_ids: list[str]) -> None:
+        for zone_id in zone_ids:
+            try:
+                await hass.services.async_call(
+                    DOMAIN,
+                    SERVICE_APPLY_ZONE_POLICY,
+                    {ATTR_ZONE_ID: zone_id},
+                    blocking=True,
+                )
+            except Exception as err:  # noqa: BLE001 - nessuna zona deve bloccare le altre
+                # Si toglie la zona dalla fotografia: al prossimo minuto
+                # risulta di nuovo "cambiata" e si ritenta.
+                entry_data.get(DATA_SCHEDULE_MODES, {}).pop(zone_id, None)
+                _LOGGER.warning(
+                    "Termogea: cambio di fascia non applicato alla zona %s, ritento fra un minuto: %s",
+                    zone_id,
+                    err,
+                )
+
+    @callback
+    def _async_check(_now) -> None:
+        current = _modes()
+        previous = entry_data.get(DATA_SCHEDULE_MODES, {})
+        changed = [zone_id for zone_id, mode in current.items() if previous.get(zone_id) != mode]
+        entry_data[DATA_SCHEDULE_MODES] = current
+        if not changed:
+            return
+        _LOGGER.info(
+            "Termogea: cambio di fascia oraria, riapplico la policy a %s zone (%s)",
+            len(changed),
+            ", ".join(f"{zone_id}={current[zone_id]}" for zone_id in changed),
+        )
+        hass.async_create_task(_async_apply(changed))
+
+    entry_data[ENTRY_SCHEDULE_LISTENER_UNSUB] = async_track_time_change(
+        hass, _async_check, second=0
+    )
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
