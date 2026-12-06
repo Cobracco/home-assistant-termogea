@@ -69,6 +69,7 @@ from .policy import (
     resolve_active_season,
     schedule_modes,
 )
+from .schedule_runner import async_apply_schedule_change
 from .storage_manager import TermogeaStorageManager
 from .zone_map import ZoneMapError
 
@@ -1423,25 +1424,6 @@ def _setup_schedule_listener(
 
     entry_data[DATA_SCHEDULE_MODES] = _modes()
 
-    async def _async_apply(zone_ids: list[str]) -> None:
-        for zone_id in zone_ids:
-            try:
-                await hass.services.async_call(
-                    DOMAIN,
-                    SERVICE_APPLY_ZONE_POLICY,
-                    {ATTR_ZONE_ID: zone_id},
-                    blocking=True,
-                )
-            except Exception as err:  # noqa: BLE001 - nessuna zona deve bloccare le altre
-                # Si toglie la zona dalla fotografia: al prossimo minuto
-                # risulta di nuovo "cambiata" e si ritenta.
-                entry_data.get(DATA_SCHEDULE_MODES, {}).pop(zone_id, None)
-                _LOGGER.warning(
-                    "Termogea: cambio di fascia non applicato alla zona %s, ritento fra un minuto: %s",
-                    zone_id,
-                    err,
-                )
-
     @callback
     def _async_check(_now) -> None:
         current = _modes()
@@ -1455,7 +1437,7 @@ def _setup_schedule_listener(
             len(changed),
             ", ".join(f"{zone_id}={current[zone_id]}" for zone_id in changed),
         )
-        hass.async_create_task(_async_apply(changed))
+        hass.async_create_task(async_apply_schedule_change(hass, entry_data, changed))
 
     entry_data[ENTRY_SCHEDULE_LISTENER_UNSUB] = async_track_time_change(
         hass, _async_check, second=0

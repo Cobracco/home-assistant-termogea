@@ -39,6 +39,7 @@ from .const import (
 )
 from .models import GlobalConfig, ScheduleRule, ZoneDefinition
 from .policy import resolve_active_mode, resolve_active_season, schedule_modes
+from .schedule_runner import async_apply_schedule_change
 from .storage_manager import TermogeaStorageManager
 
 _LOGGER = logging.getLogger(__name__)
@@ -685,9 +686,12 @@ async def ws_set_schedule(
     """Sostituisce le fasce globali di una stagione con quelle del pannello.
 
     Si manda l'elenco intero, nell'ordine voluto: l'ordine conta, perche' dove
-    due fasce si sovrappongono vale la prima. Dopo il salvataggio si
-    riapplica subito la policy alle zone il cui modo cambia adesso, senza
-    aspettare il controllo al minuto.
+    due fasce si sovrappongono vale la prima. Dopo il salvataggio la policy
+    si riapplica alle zone il cui modo cambia adesso, senza aspettare il
+    controllo al minuto, ma in sottofondo: la risposta parte subito. Il
+    06/12/2026 la centralina ha impiegato circa un minuto per 12 zone, e il
+    pannello restava fermo su "Salvataggio...". Le zone che falliscono le
+    ritenta il controllo al minuto.
     """
     resolved = _storage_for(hass, msg.get("entry_id"))
     if resolved is None:
@@ -714,10 +718,8 @@ async def ws_set_schedule(
     # potrebbe scattare mentre si scrive sulla centralina e riapplicherebbe
     # le stesse zone una seconda volta.
     entry_data[DATA_SCHEDULE_MODES] = dict(current)
-    apply_failed = await _async_apply_zones(hass, changed) if changed else []
-    for zone_id in apply_failed:
-        # Fuori dalla fotografia: il controllo al minuto ritentera'.
-        entry_data.get(DATA_SCHEDULE_MODES, {}).pop(zone_id, None)
+    if changed:
+        hass.async_create_task(async_apply_schedule_change(hass, entry_data, changed))
 
     connection.send_result(
         msg["id"],
@@ -726,7 +728,6 @@ async def ws_set_schedule(
             "rules": [rule.as_dict() for rule in rules],
             "zones_changed": changed,
             "modes": current,
-            "apply_failed": apply_failed,
         },
     )
 

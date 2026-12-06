@@ -1158,21 +1158,15 @@ class TermogeaConfigPanel extends HTMLElement {
       const res = await this._hass.callWS(payload);
       this._schedSaving = false;
       await this._loadConfig({ keepSelection: true });
-      const failed = (res.apply_failed || []).length;
+      // La centralina si aggiorna in sottofondo (circa un minuto per 12
+      // zone): il salvataggio risponde subito e non aspetta la scrittura.
       const changed = (res.zones_changed || []).length;
-      if (failed) {
-        this._toast(
-          `Fasce salvate, ma ${failed} ${failed === 1 ? "zona non ha" : "zone non hanno"} risposto: ` +
-            "si ritenta da solo fra un minuto.",
-          true
-        );
-      } else {
-        this._toast(
-          changed
-            ? `Fasce salvate: ${changed} ${changed === 1 ? "zona cambia" : "zone cambiano"} fascia adesso`
-            : "Fasce salvate"
-        );
-      }
+      this._toast(
+        changed
+          ? `Fasce salvate: ${changed} ${changed === 1 ? "zona cambia" : "zone cambiano"} fascia adesso, ` +
+              "la centralina si aggiorna entro un paio di minuti"
+          : "Fasce salvate"
+      );
     } catch (err) {
       this._schedSaving = false;
       this._refreshSchedule();
