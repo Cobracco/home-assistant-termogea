@@ -167,10 +167,15 @@ passaggio arrivava solo al primo cambio di stato di una persona o di un sensore 
 
 Il pannello usa quattro comandi websocket (`termogea/get_config`, `termogea/set_zone_setpoints`, `termogea/set_zone_options`, `termogea/set_schedule`), tutti riservati agli amministratori.
 
-Dopo un aggiornamento il pannello nuovo compare anche nelle **app sul telefono** senza doverle chiudere: il
-file e' servito con un'etichetta (versione + impronta del contenuto) e il custom element ha un nome che
-contiene la stessa etichetta. Con un nome fisso l'app, che dopo il riavvio di Home Assistant si ricollega
-senza ricaricare la pagina, non riusciva a registrare il pannello nuovo e teneva il vecchio.
+Dopo un aggiornamento il pannello nuovo compare anche nelle **app sul telefono** senza doverle chiudere:
+
+- il file e' servito da `/termogea_panel/termogea-panel.js`, **fuori da `/static/`**: il service worker di
+  Home Assistant tiene in cache per sempre tutto cio' che sta sotto `/static/`, `/frontend_latest/` e
+  `/frontend_es5/`, ignorando il `?v=`. Fino alla 0.2.14 il pannello stava li' e i telefoni continuavano a
+  eseguire la versione che avevano in cache;
+- l'indirizzo ha un'etichetta (versione + impronta del contenuto) e il custom element ha un nome che contiene
+  la stessa etichetta: l'app, che dopo il riavvio di Home Assistant si ricollega senza ricaricare la pagina,
+  non puo' ridefinire un nome gia' usato, ma puo' definirne uno nuovo.
 
 Restano nel flusso delle opzioni la connessione alla centralina, l'import e il mapping tecnico dei registri.
 

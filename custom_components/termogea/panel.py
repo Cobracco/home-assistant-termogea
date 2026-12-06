@@ -35,7 +35,15 @@ PANEL_TITLE = "Termogea"
 PANEL_ICON = "mdi:home-thermometer"
 
 PANEL_FILENAME = "termogea-panel.js"
-PANEL_STATIC_URL = f"/static/{DOMAIN}/{PANEL_FILENAME}"
+# MAI sotto /static/: il service worker del frontend di Home Assistant serve
+# tutto cio' che sta sotto /static/, /frontend_latest/ e /frontend_es5/ con
+# CacheFirst e ignoreSearch, cioe' dalla propria cache, per sempre e
+# ignorando il ?v=. Lo usa per i file del frontend, che hanno l'impronta nel
+# nome. Il 06/12/2026 il telefono ha continuato a eseguire il pannello della
+# 0.2.11 anche dopo due aggiornamenti: con la 0.2.14 il file vecchio
+# definiva il nome vecchio e il pannello restava bianco. Fuori da quei
+# percorsi il service worker non interviene e il ?v= funziona.
+PANEL_STATIC_URL = f"/{DOMAIN}_panel/{PANEL_FILENAME}"
 
 # Chiavi in hass.data: il pannello e' uno solo anche con piu' impianti.
 # Il percorso statico ha un flag proprio perche' va registrato una volta sola
@@ -101,8 +109,8 @@ async def async_register_panel(hass: HomeAssistant) -> None:
                 StaticPathConfig(
                     PANEL_STATIC_URL,
                     str(panel_path),
-                    # Il file cambia a ogni aggiornamento dell'integrazione e la
-                    # versione e' gia' nel module_url: niente cache headers.
+                    # Il file cambia a ogni aggiornamento dell'integrazione e
+                    # l'etichetta e' gia' nel module_url: niente cache headers.
                     cache_headers=False,
                 )
             ]

@@ -6,13 +6,18 @@ Niente pytest: basta Python, e node per la parte JS (senza node quella parte
 si salta). Esce 0 se tutto passa.
 
 IL PROBLEMA. Il 06/12/2026, dopo l'aggiornamento e il riavvio di Home
-Assistant, l'app sul telefono (Chrome su Android 10) si e' ricollegata senza
-ricaricare la pagina, ha caricato il pannello nuovo e il browser ha rifiutato
-di registrarlo: "the name termogea-config-panel has already been used with
-this registry". Restava il pannello vecchio finche' non si chiudeva l'app.
+Assistant, l'app sul telefono (Chrome su Android 10) continuava a mostrare il
+pannello vecchio, con l'errore "the name termogea-config-panel has already
+been used with this registry". Due cause: il nome fisso del custom element
+(non si puo' ridefinire nella stessa pagina) e, soprattutto, il percorso
+/static/: il service worker di Home Assistant lo serve dalla propria cache
+ignorando il ?v=, e il telefono eseguiva ancora il file della 0.2.11 (l'errore
+indicava la riga 640, dove stava la definizione nella 0.2.11). Con il solo
+nome per versione (0.2.14) il file vecchio definiva il nome vecchio e il
+pannello restava bianco.
 
-COSA PROVA. Che panel.py registri il pannello con un indirizzo ?v=<etichetta>
-e un nome che contiene la stessa etichetta; che il JS, caricato come modulo ES
+COSA PROVA. Che panel.py registri il pannello fuori da /static/, con un
+indirizzo ?v=<etichetta> e un nome che contiene la stessa etichetta; che il JS, caricato come modulo ES
 da quell'indirizzo come fa Home Assistant, definisca esattamente quel nome;
 che due versioni diverse si registrino una accanto all'altra senza errori e
 che la stessa versione caricata due volte non dia errore. Non prova il
@@ -119,7 +124,15 @@ asyncio.run(panel.async_register_panel(hass))
 verifica(len(registrati) == 1, "pannello registrato una volta")
 reg = registrati[0]
 atteso_tag = panel.panel_tag("9.9.9", contenuto)
-verifica(reg["module_url"] == f"/static/termogea/termogea-panel.js?v={atteso_tag}", f"indirizzo con l'etichetta ({reg['module_url']})")
+verifica(reg["module_url"] == f"/termogea_panel/termogea-panel.js?v={atteso_tag}", f"indirizzo con l'etichetta ({reg['module_url']})")
+# Il service worker di Home Assistant (sw-modern.js, 2026.12) serve questi
+# percorsi dalla cache per sempre, ignorando il ?v=: il pannello non deve
+# stare li' sotto, o il telefono esegue la versione vecchia (06/12/2026).
+CACHE_PER_SEMPRE = ("/static/", "/frontend_latest/", "/frontend_es5/")
+verifica(not reg["module_url"].startswith(CACHE_PER_SEMPRE),
+         "fuori dai percorsi che il service worker tiene in cache ignorando il ?v=")
+verifica([c.url for c in hass.statici] == ["/termogea_panel/termogea-panel.js"] and hass.statici[0].path == str(JS),
+         "il file servito e' proprio quello del pannello")
 verifica(reg["webcomponent_name"] == panel.panel_component_name(atteso_tag), f"nome con la stessa etichetta ({reg['webcomponent_name']})")
 asyncio.run(panel.async_register_panel(hass))
 verifica(len(registrati) == 1, "una seconda entry non lo registra di nuovo")
