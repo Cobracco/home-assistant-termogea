@@ -15,9 +15,12 @@ scesa a 18 gradi: la Notte era solo un'etichetta.
 COSA PROVA E COSA NO. Prova la regola delle fasce (fine esclusa, mezzanotte,
 inizio uguale alla fine), il modo che ne esce, la decisione per una zona
 abitata con e senza presenza, la preparazione delle fasce ricevute dal
-pannello e, con node, che il grafico del pannello usi la stessa regola di
-Python minuto per minuto. Non prova il controllo al minuto dentro Home
-Assistant (async_track_time_change) ne' la scrittura sulla centralina.
+pannello, il salvataggio (risponde prima di scrivere sulla centralina, la
+zona fallita si ritenta) e, con node, che il grafico del pannello usi la
+stessa regola di Python minuto per minuto. Non prova il controllo al minuto
+dentro Home Assistant (async_track_time_change) ne' la scrittura sulla
+centralina: quelli sono stati provati sul campo il 06/12/2026 con una fascia
+Notte di due minuti (le 9 zone abitate a 18 gradi e ritorno da solo a 20).
 """
 
 import datetime as dt
@@ -282,6 +285,87 @@ ws._apply_season_rules(c, "summer", [NOTTE])
 verifica(c.schedule_rules_summer == [NOTTE] and c.schedule_rules == [GIORNO], "estate: la generica non cambia")
 ws._apply_season_rules(c, "winter", [NOTTE, GIORNO])
 verifica(c.schedule_rules == [NOTTE, GIORNO], "inverno: la generica resta allineata (compatibilita')")
+
+print("salvataggio dal pannello: risponde subito, la centralina dopo")
+import asyncio  # noqa: E402
+
+const = importlib.import_module("termog.const")
+
+
+class FintaStorage:
+    def __init__(self, cfg, zone):
+        self.config = types.SimpleNamespace(global_config=cfg, zones=zone)
+        self.salvataggi = 0
+
+    async def async_update_global_config(self, cfg, **_k):
+        self.config.global_config = cfg
+        self.salvataggi += 1
+
+
+class FintiServizi:
+    def __init__(self, fallisce=()):
+        self.chiamate = []
+        self.fallisce = set(fallisce)
+
+    async def async_call(self, dominio, servizio, dati, blocking=False):
+        await asyncio.sleep(0)
+        self.chiamate.append(dati["zone_id"])
+        if dati["zone_id"] in self.fallisce:
+            raise RuntimeError("centralina muta")
+
+
+class FintaConnessione:
+    def __init__(self):
+        self.risultati = []
+
+    def send_result(self, msg_id, payload):
+        self.risultati.append(payload)
+
+    def send_error(self, msg_id, codice, testo):
+        self.risultati.append({"errore": codice, "testo": testo})
+
+
+async def salva_dal_pannello():
+    ORA[0] = alle(0, "21:30")
+    zone = [ZoneDefinition("z1", "camera"), ZoneDefinition("z2", "salone")]
+    storage = FintaStorage(config_casa(), zone)
+    entry = {
+        const.DATA_STORAGE: storage,
+        const.DATA_COORDINATOR: types.SimpleNamespace(observed_season="winter"),
+        const.DATA_SCHEDULE_MODES: {"z1": "eco", "z2": "eco"},
+    }
+    compiti = []
+    hass = types.SimpleNamespace(
+        data={const.DOMAIN: {"e1": entry}},
+        services=FintiServizi(fallisce={"z2"}),
+        async_create_task=lambda coro: compiti.append(coro),
+    )
+    conn = FintaConnessione()
+    notte_alle_21 = [
+        {"rule_id": "global_day", "name": "Day", "days": TUTTI, "start": "07:00", "end": "21:00", "mode": "eco"},
+        {"rule_id": "global_night", "name": "Night", "days": TUTTI, "start": "21:00", "end": "07:00", "mode": "night"},
+    ]
+    await ws.ws_set_schedule(hass, conn, {"id": 1, "season": "winter", "rules": notte_alle_21})
+    risposta = conn.risultati[0]
+    verifica(storage.salvataggi == 1, "fasce salvate una volta")
+    verifica(risposta.get("zones_changed") == ["z1", "z2"], f"zone che cambiano adesso: {risposta.get('zones_changed')}")
+    verifica(hass.services.chiamate == [], "la risposta parte prima di scrivere sulla centralina")
+    verifica(entry[const.DATA_SCHEDULE_MODES] == {"z1": "night", "z2": "night"}, "fotografia aggiornata prima di applicare")
+    for coro in compiti:
+        await coro
+    verifica(hass.services.chiamate == ["z1", "z2"], "poi la policy si riapplica alle due zone, una alla volta")
+    verifica(entry[const.DATA_SCHEDULE_MODES] == {"z1": "night"},
+             "la zona fallita esce dalla fotografia: il controllo al minuto la ritenta")
+    conn2 = FintaConnessione()
+    compiti.clear()
+    await ws.ws_set_schedule(hass, conn2, {"id": 2, "season": "winter", "rules": notte_alle_21})
+    verifica(conn2.risultati[0]["zones_changed"] == ["z2"] and len(compiti) == 1,
+             "risalvando senza cambiare niente si ritenta solo la zona fallita")
+    for coro in compiti:
+        coro.close()
+
+
+asyncio.run(salva_dal_pannello())
 
 print("pannello e Python danno la stessa settimana")
 node = shutil.which("node")

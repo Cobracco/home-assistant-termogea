@@ -143,7 +143,8 @@ Regole, uguali nel grafico e nella policy (una prova le confronta minuto per min
   in cima); dove non ce n'e' nessuna vale il modo di ripiego (`auto_fallback_mode`, di solito Eco).
 
 Il pannello segnala le fasce che non valgono mai perche' coperte da quelle sopra, le sovrapposizioni e
-i buchi. Al salvataggio la policy si riapplica subito alle zone che cambiano fascia.
+i buchi. Al salvataggio la policy si riapplica alle zone che cambiano fascia in quel momento, in
+sottofondo: il pannello risponde subito e la centralina riceve i valori in circa un minuto (12 zone).
 
 **Cosa fa ogni modo su una zona abitata** (una sua persona assegnata e' in casa; per una zona comune basta qualcuno in casa):
 
