@@ -1205,4 +1205,31 @@ class TermogeaConfigPanel extends HTMLElement {
   }
 }
 
-customElements.define("termogea-config-panel", TermogeaConfigPanel);
+/**
+ * Nome del custom element, ricavato dal ?v= del proprio indirizzo (versione +
+ * impronta del file, la mette panel.py). Stessa regola di
+ * panel.panel_component_name in Python: se i due nomi non coincidono Home
+ * Assistant mostra una pagina bianca.
+ *
+ * Perché un nome per versione: dopo un riavvio di Home Assistant l'app sul
+ * telefono si ricollega senza ricaricare la pagina e carica il file nuovo, ma
+ * il browser rifiuta di registrare due volte lo stesso nome e restava il
+ * pannello vecchio finché non si chiudeva l'app.
+ */
+function panelElementName(moduleUrl) {
+  let tag = "";
+  try {
+    tag = new URL(moduleUrl).searchParams.get("v") || "";
+  } catch (_err) {
+    tag = "";
+  }
+  const slug = tag.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return slug ? `termogea-config-panel-${slug}` : "termogea-config-panel";
+}
+
+const PANEL_ELEMENT_NAME = panelElementName(import.meta.url);
+// Lo stesso file caricato due volte con lo stesso indirizzo non deve dare
+// errore: il modulo è lo stesso e l'elemento c'è già.
+if (!customElements.get(PANEL_ELEMENT_NAME)) {
+  customElements.define(PANEL_ELEMENT_NAME, TermogeaConfigPanel);
+}
