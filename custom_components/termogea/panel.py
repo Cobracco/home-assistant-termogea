@@ -11,7 +11,9 @@ card Lovelace gia' in uso.
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import re
 from pathlib import Path
 
 from homeassistant.components import frontend, panel_custom
@@ -23,8 +25,10 @@ from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
-# Nome del custom element: deve coincidere con customElements.define() nel JS,
-# altrimenti Home Assistant mostra una pagina bianca senza errori evidenti.
+# Radice del nome del custom element. Il nome vero ha in coda l'etichetta del
+# file (versione + impronta, vedi panel_component_name) e il JS lo ricava
+# dallo stesso ?v= del proprio indirizzo: i due devono coincidere, altrimenti
+# Home Assistant mostra una pagina bianca senza errori evidenti.
 PANEL_COMPONENT_NAME = "termogea-config-panel"
 PANEL_URL_PATH = "termogea"
 PANEL_TITLE = "Termogea"
@@ -41,6 +45,35 @@ DATA_PANEL_REGISTERED = f"{DOMAIN}_panel_registered"
 DATA_STATIC_REGISTERED = f"{DOMAIN}_panel_static_registered"
 
 
+def panel_tag(version: str, content: bytes | None) -> str:
+    """Etichetta del file del pannello: versione dell'integrazione + impronta.
+
+    L'impronta del contenuto copre anche gli aggiornamenti HACS senza cambio
+    di versione (HACS segue i commit, non le release).
+    """
+    if not content:
+        return version
+    return f"{version}-{hashlib.sha256(content).hexdigest()[:8]}"
+
+
+def panel_component_name(tag: str) -> str:
+    """Nome del custom element per una certa etichetta del file.
+
+    Un nome che cambia con il file serve alle app sul telefono: dopo un
+    riavvio di Home Assistant si ricollegano SENZA ricaricare la pagina e
+    caricano il pannello nuovo, ma un browser non accetta di registrare due
+    volte lo stesso nome ("has already been used with this registry", visto
+    il 06/12/2026 da Chrome su Android) e restava il pannello vecchio finche'
+    non si chiudeva l'app. Con un nome nuovo a ogni versione il pannello
+    nuovo si registra accanto al vecchio e Home Assistant usa quello.
+
+    Stessa regola di panelElementName() nel JS: minuscole, tutto cio' che
+    non e' lettera o cifra diventa un trattino.
+    """
+    slug = re.sub(r"[^a-z0-9]+", "-", tag.lower()).strip("-")
+    return f"{PANEL_COMPONENT_NAME}-{slug}" if slug else PANEL_COMPONENT_NAME
+
+
 async def async_register_panel(hass: HomeAssistant) -> None:
     """Serve the panel JS and add the sidebar entry, once per Home Assistant."""
     if hass.data.get(DATA_PANEL_REGISTERED):
@@ -48,13 +81,19 @@ async def async_register_panel(hass: HomeAssistant) -> None:
 
     panel_path = Path(__file__).parent / "panel" / PANEL_FILENAME
 
-    # La versione dell'integrazione fa da cache buster: senza, dopo un
-    # aggiornamento il browser continuerebbe a servire il pannello vecchio.
+    # L'etichetta fa da cache buster e da nome del custom element: senza, dopo
+    # un aggiornamento il browser continuerebbe a usare il pannello vecchio.
     try:
         integration = await async_get_integration(hass, DOMAIN)
         version = str(integration.version or "0")
     except Exception:  # noqa: BLE001 - il cache buster non deve impedire il pannello
         version = "0"
+    try:
+        content = await hass.async_add_executor_job(panel_path.read_bytes)
+    except OSError:
+        content = None
+    tag = panel_tag(version, content)
+    component_name = panel_component_name(tag)
 
     if not hass.data.get(DATA_STATIC_REGISTERED):
         await hass.http.async_register_static_paths(
@@ -70,12 +109,12 @@ async def async_register_panel(hass: HomeAssistant) -> None:
         )
         hass.data[DATA_STATIC_REGISTERED] = True
 
-    module_url = f"{PANEL_STATIC_URL}?v={version}"
+    module_url = f"{PANEL_STATIC_URL}?v={tag}"
 
     try:
         await panel_custom.async_register_panel(
             hass,
-            webcomponent_name=PANEL_COMPONENT_NAME,
+            webcomponent_name=component_name,
             frontend_url_path=PANEL_URL_PATH,
             module_url=module_url,
             sidebar_title=PANEL_TITLE,
@@ -96,7 +135,7 @@ async def async_register_panel(hass: HomeAssistant) -> None:
         )
         await panel_custom.async_register_panel(
             hass,
-            webcomponent_name=PANEL_COMPONENT_NAME,
+            webcomponent_name=component_name,
             frontend_url_path=PANEL_URL_PATH,
             module_url=module_url,
             sidebar_title=PANEL_TITLE,
@@ -110,7 +149,9 @@ async def async_register_panel(hass: HomeAssistant) -> None:
         return
 
     hass.data[DATA_PANEL_REGISTERED] = True
-    _LOGGER.debug("Pannello Termogea registrato su /%s", PANEL_URL_PATH)
+    _LOGGER.debug(
+        "Pannello Termogea registrato su /%s come <%s>", PANEL_URL_PATH, component_name
+    )
 
 
 @callback

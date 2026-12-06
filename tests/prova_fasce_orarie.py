@@ -388,8 +388,11 @@ else:
              {"days": ["sun"], "start": "00:00", "end": "00:00"}]
     programma = (
         "const fs=require('fs');const vm=require('vm');"
-        "const ctx={HTMLElement:class{},customElements:{define(){}},console};vm.createContext(ctx);"
-        "vm.runInContext(fs.readFileSync(process.argv[1],'utf8')+"
+        "const ctx={HTMLElement:class{},customElements:{get(){return undefined},define(){}},URL,console};vm.createContext(ctx);"
+        # Il pannello e' un modulo ES (import.meta.url): qui gira come script,
+        # quindi l'indirizzo si sostituisce con uno finto.
+        "vm.runInContext(fs.readFileSync(process.argv[1],'utf8')"
+        ".replace('import.meta.url',JSON.stringify('http://x/termogea-panel.js?v=prova'))+"
         "';globalThis.__t={compileRule,ruleMatches};',ctx);"
         "const casi=JSON.parse(process.argv[2]);"
         "const out=casi.map(c=>{const k=ctx.__t.compileRule(c);let s='';"

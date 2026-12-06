@@ -167,6 +167,11 @@ passaggio arrivava solo al primo cambio di stato di una persona o di un sensore 
 
 Il pannello usa quattro comandi websocket (`termogea/get_config`, `termogea/set_zone_setpoints`, `termogea/set_zone_options`, `termogea/set_schedule`), tutti riservati agli amministratori.
 
+Dopo un aggiornamento il pannello nuovo compare anche nelle **app sul telefono** senza doverle chiudere: il
+file e' servito con un'etichetta (versione + impronta del contenuto) e il custom element ha un nome che
+contiene la stessa etichetta. Con un nome fisso l'app, che dopo il riavvio di Home Assistant si ricollega
+senza ricaricare la pagina, non riusciva a registrare il pannello nuovo e teneva il vecchio.
+
 Restano nel flusso delle opzioni la connessione alla centralina, l'import e il mapping tecnico dei registri.
 
 ## Configurazione
