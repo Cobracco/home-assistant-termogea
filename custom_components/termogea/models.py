@@ -120,6 +120,12 @@ class ZoneDefinition:
     fan_speed: RegisterDefinition | None = None
     people: list[str] = field(default_factory=list)
     presence_sensor: str | None = None
+    # Sensore porta (binary_sensor, on = aperta). Se la porta resta aperta
+    # almeno DOOR_OPEN_DELAY_SECONDS la zona si spegne, e alla chiusura torna come
+    # prima. Chiesto dall'utente il 09/12/2026 per salone e pranzo con il
+    # contatto porta dello Shelly; i BTHome di casa non trasmettono e non vanno
+    # usati qui (vedi README, "Porta aperta").
+    door_sensor: str | None = None
     is_common_area: bool = False
     enabled: bool = True
     manual_override_allowed: bool = True
@@ -199,6 +205,7 @@ class ZoneDefinition:
             ),
             "people": list(self.people),
             "presence_sensor": self.presence_sensor,
+            "door_sensor": self.door_sensor,
             "is_common_area": self.is_common_area,
             "enabled": self.enabled,
             "manual_override_allowed": self.manual_override_allowed,

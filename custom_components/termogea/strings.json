@@ -97,6 +97,7 @@
           "is_common_area": "Common area",
           "people": "Assigned people",
           "presence_sensor": "Presence sensor",
+          "door_sensor": "Door sensor (open for 1 minute = zone off)",
           "comfort_temp": "Comfort temperature",
           "eco_temp": "Eco temperature",
           "away_temp": "Away temperature",
@@ -122,6 +123,7 @@
           "is_common_area": "Common area",
           "people": "Assigned people",
           "presence_sensor": "Presence sensor",
+          "door_sensor": "Door sensor (open for 1 minute = zone off)",
           "comfort_temp": "Comfort temperature",
           "eco_temp": "Eco temperature",
           "away_temp": "Away temperature",
@@ -274,6 +276,9 @@
   "exceptions": {
     "plant_off_zone_on": {
       "message": "Termogea Power is off: switch the plant on before turning a zone on."
+    },
+    "door_open_zone_on": {
+      "message": "The door is open: the zone stays off until the door is closed."
     },
     "fan_not_available": {
       "message": "Zone {zone} has no fan: the fan speed register is not mapped."

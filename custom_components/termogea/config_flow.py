@@ -287,6 +287,21 @@ def _zone_policy_schema(hass, defaults: ZoneDefinition | None = None) -> vol.Sch
         )
     )
 
+    # Sensore porta: aperta da un minuto -> zona spenta (vedi door_pause.py).
+    # Solo sensori di apertura, cosi' nell'elenco non compare un sensore di
+    # presenza scelto per sbaglio.
+    if defaults.door_sensor:
+        door_key: vol.Marker = vol.Optional("door_sensor", default=defaults.door_sensor)
+    else:
+        door_key = vol.Optional("door_sensor")
+    schema[door_key] = selector.EntitySelector(
+        selector.EntitySelectorConfig(
+            domain="binary_sensor",
+            device_class=["door", "window", "opening", "garage_door"],
+            multiple=False,
+        )
+    )
+
     return vol.Schema(schema)
 
 
@@ -724,6 +739,7 @@ class TermogeaOptionsFlow(config_entries.OptionsFlow):
                     fan_speed=current_zone.fan_speed if current_zone else None,
                     people=list(user_input.get("people", [])),
                     presence_sensor=user_input.get("presence_sensor") or None,
+                    door_sensor=user_input.get("door_sensor") or None,
                     is_common_area=bool(user_input["is_common_area"]),
                     enabled=bool(user_input["enabled"]),
                     manual_override_allowed=bool(user_input["manual_override_allowed"]),
@@ -872,6 +888,8 @@ class TermogeaOptionsFlow(config_entries.OptionsFlow):
                 fan_speed=_build_register("fan", user_input),
                 people=current_zone.people,
                 presence_sensor=current_zone.presence_sensor,
+                # Come la presenza: si sceglie nella scheda della zona, non qui.
+                door_sensor=current_zone.door_sensor,
                 is_common_area=current_zone.is_common_area,
                 enabled=current_zone.enabled,
                 manual_override_allowed=current_zone.manual_override_allowed,

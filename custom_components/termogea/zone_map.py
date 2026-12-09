@@ -131,6 +131,8 @@ def _parse_zone(zone_data: dict) -> ZoneDefinition:
         fan_speed=_parse_register(zone_data.get("fan_speed"), required=False),
         people=[str(person) for person in zone_data.get("people", [])],
         presence_sensor=zone_data.get("presence_sensor"),
+        # Campo aggiunto nella 0.2.16: assente nelle configurazioni salvate prima.
+        door_sensor=zone_data.get("door_sensor") or None,
         is_common_area=bool(zone_data.get("is_common_area", False)),
         enabled=bool(zone_data.get("enabled", True)),
         manual_override_allowed=bool(zone_data.get("manual_override_allowed", True)),

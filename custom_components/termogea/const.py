@@ -99,6 +99,14 @@ FAN_OVERRIDE_MINUTES = 60
 FAN_OVERRIDE_RETRY_MINUTES = 5
 FAN_OVERRIDE_RETRY_MAX = 2
 
+# Porta aperta: dopo quanto la zona si spegne. Scelta dell'utente il 09/12/2026:
+# un minuto. Nei dieci giorni prima la porta d'ingresso si era aperta 297
+# volte, 213 per meno di 30 secondi (si passa e si richiude): spegnere e
+# riaccendere il pavimento radiante a ogni passaggio non serve a nulla e
+# terrebbe occupata la centralina.
+DOOR_OPEN_DELAY_SECONDS = 60
+POLICY_REASON_DOOR_OPEN = "door_open"
+
 # Tetto alla scansione di read_registers. Ogni richiesta HTTP copre
 # READ_BATCH_SIZE registri, quindi 256 sono 16 richieste alla centralina: tante
 # per un comando a mano, poche abbastanza da non tenerla occupata a lungo.
@@ -107,6 +115,11 @@ MAX_REGISTER_SCAN = 256
 ATTR_ZONE_ID = "zone_id"
 ATTR_ASSIGNED_PEOPLE = "assigned_people"
 ATTR_PRESENCE_SENSOR = "presence_sensor"
+# Porta della zona: il sensore, se e' aperta adesso (per il simbolo sulla
+# card, subito) e da quando (la zona si spegne dopo DOOR_OPEN_DELAY).
+ATTR_DOOR_SENSOR = "door_sensor"
+ATTR_DOOR_OPEN = "door_open"
+ATTR_DOOR_OPEN_SINCE = "door_open_since"
 ATTR_IS_COMMON_AREA = "is_common_area"
 ATTR_POLICY_REASON = "policy_reason"
 ATTR_EFFECTIVE_TARGET = "effective_target"

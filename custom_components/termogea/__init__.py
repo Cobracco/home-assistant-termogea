@@ -62,6 +62,7 @@ from .const import (
     SERVICE_SET_ZONE_ENABLED,
 )
 from .coordinator import TermogeaDataUpdateCoordinator
+from .door_pause import DoorPauseManager
 from .models import ControllerExtras, RegisterDefinition, ZoneDefinition
 from .policy import (
     conditioning_is_cooling,
@@ -83,6 +84,7 @@ from .zone_map import ZoneMapError
 _LOGGER = logging.getLogger(__name__)
 ENTRY_POLICY_LISTENER_UNSUB = "policy_listener_unsub"
 ENTRY_SCHEDULE_LISTENER_UNSUB = "schedule_listener_unsub"
+ENTRY_DOOR_LISTENER_UNSUB = "door_listener_unsub"
 
 
 def _zone_identifiers(entry_id: str, zone_id: str) -> tuple[str, ...]:
@@ -1354,6 +1356,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
 
     _setup_schedule_listener(hass, entry, storage, coordinator)
+    _setup_door_listener(hass, entry, storage, coordinator)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _sync_zone_device_names(hass, entry, storage.config.zones)
@@ -1385,12 +1388,41 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
         entry_data = hass.data[DOMAIN].get(entry.entry_id, {})
-        for key in (ENTRY_POLICY_LISTENER_UNSUB, ENTRY_SCHEDULE_LISTENER_UNSUB):
+        for key in (
+            ENTRY_POLICY_LISTENER_UNSUB,
+            ENTRY_SCHEDULE_LISTENER_UNSUB,
+            ENTRY_DOOR_LISTENER_UNSUB,
+        ):
             unsub = entry_data.get(key)
             if unsub:
                 unsub()
         hass.data[DOMAIN].pop(entry.entry_id, None)
     return unload_ok
+
+
+def _setup_door_listener(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    storage: TermogeaStorageManager,
+    coordinator: TermogeaDataUpdateCoordinator,
+) -> None:
+    """Porta aperta da un minuto: zone spente; porta chiusa: zone riaccese.
+
+    Vedi door_pause.py. Le porte si leggono dalla configurazione delle zone
+    adesso: cambiarle dalle opzioni ricarica l'entry e passa di nuovo di qui.
+    """
+
+    async def _apply_zone(zone_id: str) -> None:
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_APPLY_ZONE_POLICY,
+            {ATTR_ZONE_ID: zone_id},
+            blocking=True,
+        )
+
+    stop = DoorPauseManager(hass, storage, coordinator, _apply_zone).async_start()
+    if stop is not None:
+        hass.data[DOMAIN][entry.entry_id][ENTRY_DOOR_LISTENER_UNSUB] = stop
 
 
 def _setup_schedule_listener(

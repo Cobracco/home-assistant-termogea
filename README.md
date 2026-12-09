@@ -94,6 +94,31 @@ scrittura fallisce non ritenta (ritentare vorrebbe dire riscrivere a ogni ciclo 
 non obbedisce). Nel log resta un `warning` con la zona che e' rimasta accesa. Una zona gia' accesa
 quando Home Assistant parte non viene toccata: non c'e' uno stato precedente con cui confrontarla.
 
+### Porta aperta
+
+Una zona puo' avere un **sensore porta** (opzioni dell'integrazione, scheda della zona, campo
+"Sensore porta"; solo `binary_sensor` di tipo porta/finestra/apertura, `on` = aperta). Se la porta
+resta aperta **almeno un minuto** la zona si spegne (`policy_reason: door_open`); quando si chiude,
+torna subito a quello che decide il resto della policy, compreso un comando manuale ancora in corso.
+
+- La porta aperta vince su presenza, fasce e comando manuale; non su "zona esclusa" e "impianto
+  spento", che spengono gia' per conto loro e restano il motivo mostrato.
+- Il minuto evita di comandare la centralina a ogni passaggio: nei dieci giorni prima del 09/12/2026
+  la porta d'ingresso si era aperta 297 volte, 213 per meno di 30 secondi. Una porta che si richiude
+  prima del minuto non provoca nessuna scrittura.
+- `unavailable` e `unknown` contano come porta chiusa: un sensore che non risponde non lascia la
+  stanza al freddo.
+- A porta aperta da un minuto, riaccendere la zona a mano (`climate.set_hvac_mode`) e' rifiutato con
+  un messaggio; spegnerla resta permesso.
+- Le entita' `climate` espongono `door_sensor`, `door_open` (vale subito, prima del minuto: la card
+  lo usa per il simbolo della porta) e `door_open_since`.
+- Dopo un riavvio di Home Assistant a porta aperta il minuto riparte da capo; a porta chiusa, una
+  zona rimasta spenta che la policy vuole accesa viene riaccesa all'avvio.
+
+A casa: salone e pranzo usano `binary_sensor.porta_stato_reale` (il contatto porta dello Shelly
+della serratura). I sensori BTHome di porte e finestre **non** vanno usati qui: quasi tutti non
+trasmettono e mostrano lo stato ripristinato all'avvio, non una lettura.
+
 ## Installazione manuale
 
 1. Copia `custom_components/termogea` dentro la directory `custom_components` della tua configurazione Home Assistant.
