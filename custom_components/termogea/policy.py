@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import math
-from datetime import time
+from datetime import datetime, time
 
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    DOOR_OPEN_DELAY_SECONDS,
     GLOBAL_MODE_AUTO,
     GLOBAL_MODE_AWAY,
     GLOBAL_MODE_COMFORT,
@@ -17,6 +18,7 @@ from .const import (
     GLOBAL_MODE_OFF,
     MIN_VALID_HUMIDITY_PCT,
     POLICY_REASON_COOLING_NOT_SUPPORTED,
+    POLICY_REASON_DOOR_OPEN,
     SEASON_MODE_SUMMER,
     SEASON_MODE_WINTER,
 )
@@ -63,6 +65,38 @@ def _is_on(hass: HomeAssistant, entity_id: str) -> bool:
         "occupied",
         "detected",
     }
+
+
+def door_open_since(hass: HomeAssistant, zone: ZoneDefinition) -> datetime | None:
+    """Da quando la porta della zona e' aperta; None se e' chiusa o non c'e'.
+
+    Aperta vuol dire stato "on" e basta: "unavailable" e "unknown" contano come
+    chiusa. Un sensore che non risponde non deve lasciare la stanza al freddo;
+    il contatto dello Shelly e' passato per unavailable 5 volte in dieci giorni,
+    per pochi secondi ciascuna.
+    """
+    if not zone.door_sensor:
+        return None
+    state = hass.states.get(zone.door_sensor)
+    if state is None or (state.state or "").lower() != "on":
+        return None
+    return state.last_changed
+
+
+def door_pause_active(
+    hass: HomeAssistant, zone: ZoneDefinition, now: datetime | None = None
+) -> bool:
+    """True se la porta della zona e' aperta da almeno DOOR_OPEN_DELAY_SECONDS.
+
+    Si misura dal last_changed dello stato, quindi la risposta cambia col
+    passare del tempo anche senza eventi: chi deve agire allo scadere del
+    minuto (door_pause.DoorPauseManager) si mette un timer.
+    """
+    since = door_open_since(hass, zone)
+    if since is None:
+        return False
+    now = now or dt_util.utcnow()
+    return (now - since).total_seconds() >= DOOR_OPEN_DELAY_SECONDS
 
 
 def _house_people_present(hass: HomeAssistant, zones: list[ZoneDefinition]) -> bool:
@@ -404,6 +438,22 @@ def _evaluate_zone_policy_core(
             presence_detected=presence_detected,
             zone_enabled=False,
             policy_reason="global_disabled",
+            effective_target=_seasonal_zone_target(zone, settings, active_season, GLOBAL_MODE_OFF),
+            active_mode=active_mode,
+        )
+
+    # Porta aperta da almeno un minuto: zona spenta, qualunque cosa dicano
+    # presenza, fasce e comando manuale. Viene subito dopo i due interruttori
+    # (zona esclusa, impianto spento), che spengono gia' per conto loro, e
+    # prima di tutto il resto, cosi' il motivo mostrato e' quello vero. Alla
+    # chiusura la zona torna a quello che decide il resto della policy: il
+    # comando manuale ancora in corso compreso.
+    if door_pause_active(hass, zone):
+        return PolicyDecision(
+            assigned_people_present=assigned_people_present,
+            presence_detected=presence_detected,
+            zone_enabled=False,
+            policy_reason=POLICY_REASON_DOOR_OPEN,
             effective_target=_seasonal_zone_target(zone, settings, active_season, GLOBAL_MODE_OFF),
             active_mode=active_mode,
         )

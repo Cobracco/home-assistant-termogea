@@ -33,6 +33,9 @@ from .const import (
     ATTR_CONDITIONING_ACTIVE,
     ATTR_CUSTOM_SETPOINTS,
     ATTR_DEW_POINT,
+    ATTR_DOOR_OPEN,
+    ATTR_DOOR_OPEN_SINCE,
+    ATTR_DOOR_SENSOR,
     ATTR_EFFECTIVE_TARGET,
     ATTR_ENABLED,
     ATTR_FAN_OVERRIDE_UNTIL,
@@ -65,6 +68,8 @@ from .entity import zone_device_info
 from .models import ZoneDefinition
 from .policy import (
     conditioning_is_cooling,
+    door_open_since,
+    door_pause_active,
     evaluate_zone_policy,
     is_zone_conditioning_active,
     resolve_active_season,
@@ -291,10 +296,16 @@ class TermogeaClimateEntity(CoordinatorEntity, ClimateEntity):
             decision,
             cooling=cooling,
         )
+        door_since = door_open_since(self.hass, zone)
         return {
             ATTR_ZONE_ID: zone.zone_id,
             ATTR_ASSIGNED_PEOPLE: zone.people,
             ATTR_PRESENCE_SENSOR: zone.presence_sensor,
+            # Porta: door_open vale subito, per il simbolo sulla card; la zona
+            # si spegne solo dopo un minuto (policy_reason door_open).
+            ATTR_DOOR_SENSOR: zone.door_sensor,
+            ATTR_DOOR_OPEN: door_since is not None,
+            ATTR_DOOR_OPEN_SINCE: None if door_since is None else door_since.isoformat(),
             ATTR_IS_COMMON_AREA: zone.is_common_area,
             ATTR_POLICY_REASON: decision.policy_reason,
             ATTR_EFFECTIVE_TARGET: decision.effective_target,
@@ -747,6 +758,18 @@ class TermogeaClimateEntity(CoordinatorEntity, ClimateEntity):
             raise ServiceValidationError(
                 translation_domain=DOMAIN,
                 translation_key="plant_off_zone_on",
+            )
+
+        # Porta aperta da almeno un minuto: la zona e' spenta apposta, e
+        # riaccenderla a mano la lascerebbe accesa finche' la policy non gira
+        # di nuovo, cioe' alla chiusura della porta. Come sopra: solo
+        # l'accensione, spegnere resta sempre permesso.
+        if hvac_mode in (HVACMode.HEAT, HVACMode.COOL) and door_pause_active(
+            self.hass, zone
+        ):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="door_open_zone_on",
             )
 
         # Il registro OnOff e' unico per caldo e freddo: sia HEAT che COOL

@@ -112,6 +112,7 @@
           "is_common_area": "Zona comune",
           "people": "Persone assegnate",
           "presence_sensor": "Sensore presenza",
+          "door_sensor": "Sensore porta (aperta da 1 minuto = zona spenta)",
           "comfort_temp": "Temperatura comfort",
           "eco_temp": "Temperatura eco",
           "away_temp": "Temperatura away",
@@ -139,6 +140,7 @@
           "is_common_area": "Zona comune",
           "people": "Persone assegnate",
           "presence_sensor": "Sensore presenza",
+          "door_sensor": "Sensore porta (aperta da 1 minuto = zona spenta)",
           "comfort_temp": "Temperatura comfort",
           "eco_temp": "Temperatura eco",
           "away_temp": "Temperatura away",
@@ -353,6 +355,9 @@
   "exceptions": {
     "plant_off_zone_on": {
       "message": "Impianto spento: accendi Termogea Power prima di accendere la zona."
+    },
+    "door_open_zone_on": {
+      "message": "Porta aperta: la zona resta spenta finché la porta non si chiude."
     },
     "fan_not_available": {
       "message": "La zona {zone} non ha la ventola: il registro della velocità non è mappato."
