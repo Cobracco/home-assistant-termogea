@@ -458,14 +458,15 @@ console.log(JSON.stringify(out));
                  "porta appena aperta: simbolo chiaro, avvisa del minuto")
         verifica(porta["spenta"] is not None and "paused" in porta["spenta"] and "spenta" in porta["spenta"],
                  "zona spenta per la porta: simbolo pieno, dice che e' spenta")
-        verifica("spenta" not in out["chiusa"]["classi"] and out["chiusa"]["target"].startswith("Target 20"),
+        verifica("door-paused" not in out["chiusa"]["classi"] and out["chiusa"]["target"].startswith("Target 20"),
                  f"zona accesa: colore normale e target ({out['chiusa']['target']})")
-        verifica("spenta" not in out["aperta"]["classi"],
+        verifica("door-paused" not in out["aperta"]["classi"],
                  "porta appena aperta, zona ancora accesa: non e' grigia")
-        verifica("spenta" in out["spenta"]["classi"] and out["spenta"]["target"] == "Spenta · porta aperta",
-                 f"zona spenta per la porta: grigia, scritta Spenta e niente 18 gradi ({out['spenta']['target']})")
-        verifica("spenta" in out["nessuno"]["classi"] and out["nessuno"]["target"] == "Spenta",
-                 f"zona spenta per altri motivi: grigia anche lei ({out['nessuno']['target']})")
+        verifica("door-paused" in out["spenta"]["classi"] and out["spenta"]["target"] == "Esclusa · porta aperta",
+                 f"zona ferma per la porta: grigia come esclusa, niente 18 gradi ({out['spenta']['target']})")
+        verifica("door-paused" not in out["nessuno"]["classi"] and "zone-disabled" not in out["nessuno"]["classi"]
+                 and out["nessuno"]["target"].startswith("Target 18"),
+                 f"zona spenta per altri motivi: resta come prima, non grigia ({out['nessuno']['target']})")
 
 print()
 if fallite:
