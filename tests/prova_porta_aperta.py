@@ -214,21 +214,24 @@ verifica(policy.door_open_since(casa("on", 30), zona("zona_4", "salone")) is not
 d = decidi(casa("on", 59.9))
 verifica(d.zone_enabled, "aperta da 59,9 s: ancora accesa")
 d = decidi(casa("on", 60))
-verifica((d.zone_enabled, d.policy_reason, d.effective_target) == (False, "door_open", 16.0),
-         f"aperta da 60 s: spenta, motivo door_open, setpoint di riposo ({d.policy_reason} {d.effective_target})")
+verifica((d.zone_enabled, d.policy_reason, d.effective_target) == (False, "door_open", 20.0),
+         f"aperta da 60 s: spenta, motivo door_open, setpoint di porta chiusa e non di spento ({d.policy_reason} {d.effective_target})")
 d = decidi(casa("on", 600, presenza="on"))
 verifica((d.zone_enabled, d.policy_reason) == (False, "door_open"), "con qualcuno nella stanza: spenta lo stesso")
+verifica(d.effective_target == 21.0, f"con qualcuno nella stanza: setpoint resta il comfort ({d.effective_target})")
 ORA[0] = dt.datetime(2026, 12, 9, 23, 30, tzinfo=UTC)  # nella prova l'ora locale e' questa
 d = decidi(casa())
 verifica(d.policy_reason == "schedule_night", f"di notte a porta chiusa: Notte ({d.policy_reason})")
 d = decidi(casa("on", 600))
 verifica(d.policy_reason == "door_open", f"di notte a porta aperta: spenta ({d.policy_reason})")
+verifica(d.effective_target == 18.0, f"di notte a porta aperta: setpoint della Notte ({d.effective_target})")
 ORA[0] = dt.datetime(2026, 12, 9, 15, 0, tzinfo=UTC)
 forzata = zona("zona_4", "salone")
 forzata.manual_override_temp = 23.0
 forzata.manual_override_until = "2026-12-09T16:00:00+00:00"
 d = decidi(casa("on", 120), forzata)
 verifica(d.policy_reason == "door_open", "vince anche su una temperatura forzata a mano")
+verifica(d.effective_target == 23.0, f"con temperatura forzata: setpoint resta quello forzato ({d.effective_target})")
 d = decidi(casa("off"), forzata)
 verifica(d.policy_reason == "manual_override", "alla chiusura il comando manuale ancora in corso torna a valere")
 d = decidi(casa("on", 600, persona="not_home"))
@@ -424,18 +427,21 @@ globalThis.CustomEvent = class { constructor(t, o) { this.type = t; Object.assig
 new Function(src)();
 const Card = defined["termogea-zone-grid-card"] || Object.values(defined)[0];
 const out = {};
-for (const [k, attrs] of Object.entries({
-  chiusa: { door_open: false, policy_reason: "assigned_people_eco" },
-  aperta: { door_open: true, policy_reason: "assigned_people_eco" },
-  spenta: { door_open: true, policy_reason: "door_open" },
-  vecchia: { policy_reason: "assigned_people_eco" },
+for (const [k, [stato, attrs]] of Object.entries({
+  chiusa: ["heat", { door_open: false, policy_reason: "assigned_people_eco" }],
+  aperta: ["heat", { door_open: true, policy_reason: "assigned_people_eco" }],
+  spenta: ["off", { door_open: true, policy_reason: "door_open", temperature: 18 }],
+  vecchia: ["heat", { policy_reason: "assigned_people_eco" }],
+  nessuno: ["off", { door_open: false, policy_reason: "no_people_assigned_home", temperature: 18 }],
 })) {
   const card = new Card();
   card.setConfig({ entities: ["climate.salone"] });
-  card.hass = { states: { "climate.salone": { entity_id: "climate.salone", state: "heat", attributes: Object.assign({ zone_id: "zona_4", friendly_name: "salone", current_temperature: 20, temperature: 20, enabled: true, zone_enabled: true }, attrs) } }, callService() {} };
+  card.hass = { states: { "climate.salone": { entity_id: "climate.salone", state: stato, attributes: Object.assign({ zone_id: "zona_4", friendly_name: "salone", current_temperature: 20, temperature: 20, enabled: true, zone_enabled: true }, attrs) } }, callService() {} };
   const html = card.shadowRoot.innerHTML;
   const m = html.match(/<span class="zone-badge door[^"]*"[^>]*>/);
-  out[k] = m ? m[0] : null;
+  const zona = html.match(/<div class="(zone [^"]*)"/);
+  const target = html.match(/<div class="zone-target">([^<]*)<\/div>/);
+  out[k] = { porta: m ? m[0] : null, classi: zona ? zona[1].split(/\s+/) : [], target: target ? target[1] : null };
 }
 console.log(JSON.stringify(out));
 """
@@ -445,12 +451,21 @@ console.log(JSON.stringify(out));
     else:
         import json
         out = json.loads(r.stdout.strip().splitlines()[-1])
-        verifica(out["chiusa"] is None, "porta chiusa: nessun simbolo")
-        verifica(out["vecchia"] is None, "integrazione vecchia senza l'attributo: nessun simbolo, nessun errore")
-        verifica(out["aperta"] is not None and "paused" not in out["aperta"] and "un minuto" in out["aperta"],
+        porta = {k: v["porta"] for k, v in out.items()}
+        verifica(porta["chiusa"] is None, "porta chiusa: nessun simbolo")
+        verifica(porta["vecchia"] is None, "integrazione vecchia senza l'attributo: nessun simbolo, nessun errore")
+        verifica(porta["aperta"] is not None and "paused" not in porta["aperta"] and "un minuto" in porta["aperta"],
                  "porta appena aperta: simbolo chiaro, avvisa del minuto")
-        verifica(out["spenta"] is not None and "paused" in out["spenta"] and "spenta" in out["spenta"],
+        verifica(porta["spenta"] is not None and "paused" in porta["spenta"] and "spenta" in porta["spenta"],
                  "zona spenta per la porta: simbolo pieno, dice che e' spenta")
+        verifica("spenta" not in out["chiusa"]["classi"] and out["chiusa"]["target"].startswith("Target 20"),
+                 f"zona accesa: colore normale e target ({out['chiusa']['target']})")
+        verifica("spenta" not in out["aperta"]["classi"],
+                 "porta appena aperta, zona ancora accesa: non e' grigia")
+        verifica("spenta" in out["spenta"]["classi"] and out["spenta"]["target"] == "Spenta · porta aperta",
+                 f"zona spenta per la porta: grigia, scritta Spenta e niente 18 gradi ({out['spenta']['target']})")
+        verifica("spenta" in out["nessuno"]["classi"] and out["nessuno"]["target"] == "Spenta",
+                 f"zona spenta per altri motivi: grigia anche lei ({out['nessuno']['target']})")
 
 print()
 if fallite:
