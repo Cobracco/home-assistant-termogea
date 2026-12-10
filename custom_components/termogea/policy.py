@@ -413,8 +413,14 @@ def _evaluate_zone_policy_core(
     zones: list[ZoneDefinition],
     settings: GlobalConfig,
     observed_season: str | None = None,
+    *,
+    ignore_door: bool = False,
 ) -> PolicyDecision:
-    """Compute the current policy decision for a zone."""
+    """Compute the current policy decision for a zone.
+
+    ignore_door serve solo al ramo della porta aperta, per sapere che cosa
+    farebbe la zona a porta chiusa.
+    """
 
     assigned_people_present = any(_is_on(hass, person) for person in zone.people)
     presence_detected = bool(zone.presence_sensor and _is_on(hass, zone.presence_sensor))
@@ -448,13 +454,21 @@ def _evaluate_zone_policy_core(
     # prima di tutto il resto, cosi' il motivo mostrato e' quello vero. Alla
     # chiusura la zona torna a quello che decide il resto della policy: il
     # comando manuale ancora in corso compreso.
-    if door_pause_active(hass, zone):
+    #
+    # La zona si spegne e basta: il setpoint resta quello che avrebbe a porta
+    # chiusa. Con il valore di "spento" (18 gradi in inverno) la zona, gia'
+    # spenta sulla centralina, sembrava messa a 18 gradi; e alla chiusura il
+    # setpoint doveva comunque tornare indietro.
+    if not ignore_door and door_pause_active(hass, zone):
+        closed = _evaluate_zone_policy_core(
+            hass, zone, zones, settings, observed_season, ignore_door=True
+        )
         return PolicyDecision(
             assigned_people_present=assigned_people_present,
             presence_detected=presence_detected,
             zone_enabled=False,
             policy_reason=POLICY_REASON_DOOR_OPEN,
-            effective_target=_seasonal_zone_target(zone, settings, active_season, GLOBAL_MODE_OFF),
+            effective_target=closed.effective_target,
             active_mode=active_mode,
         )
 

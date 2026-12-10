@@ -101,6 +101,9 @@ Una zona puo' avere un **sensore porta** (opzioni dell'integrazione, scheda dell
 resta aperta **almeno un minuto** la zona si spegne (`policy_reason: door_open`); quando si chiude,
 torna subito a quello che decide il resto della policy, compreso un comando manuale ancora in corso.
 
+- La zona viene solo spenta (registro OnOff): il setpoint resta quello che avrebbe a porta chiusa
+  (comfort, eco, notte o comando manuale), non il valore di "spento". Fino alla 0.2.16 scendeva a
+  18 gradi e sulla card la zona sembrava regolata a 18 invece che spenta.
 - La porta aperta vince su presenza, fasce e comando manuale; non su "zona esclusa" e "impianto
   spento", che spengono gia' per conto loro e restano il motivo mostrato.
 - Il minuto evita di comandare la centralina a ogni passaggio: nei dieci giorni prima del 09/12/2026

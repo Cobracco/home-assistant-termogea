@@ -837,19 +837,19 @@ async def async_setup(hass: HomeAssistant, _config: dict) -> bool:
 
     async def _import_legacy_yaml_service(call: ServiceCall) -> None:
         path = call.data[CONF_ZONE_MAP_PATH]
-        for entry_id, entry_data in hass.data[DOMAIN].items():
+        for entry_id, entry_data in list(hass.data[DOMAIN].items()):
             storage: TermogeaStorageManager = entry_data[DATA_STORAGE]
             await storage.async_import_yaml(path)
             await hass.config_entries.async_reload(entry_id)
 
     async def _force_relogin_service(_call: ServiceCall) -> None:
-        for entry_data in hass.data[DOMAIN].values():
+        for entry_data in list(hass.data[DOMAIN].values()):
             client: TermogeaClient = entry_data[DATA_CLIENT]
             await client.async_force_relogin()
             await entry_data[DATA_COORDINATOR].async_request_refresh()
 
     async def _import_controller_config_service(_call: ServiceCall) -> None:
-        for entry_id, entry_data in hass.data[DOMAIN].items():
+        for entry_id, entry_data in list(hass.data[DOMAIN].items()):
             client: TermogeaClient = entry_data[DATA_CLIENT]
             storage: TermogeaStorageManager = entry_data[DATA_STORAGE]
             imported = await _bootstrap_storage_from_controller(storage, client)
@@ -1002,7 +1002,7 @@ async def async_setup(hass: HomeAssistant, _config: dict) -> bool:
 
     async def _apply_zone_policy_service(call: ServiceCall) -> None:
         zone_id = call.data[ATTR_ZONE_ID]
-        for entry_data in hass.data[DOMAIN].values():
+        for entry_data in list(hass.data[DOMAIN].values()):
             storage: TermogeaStorageManager = entry_data[DATA_STORAGE]
             zone = storage.get_zone(zone_id)
             if zone is not None:
@@ -1011,15 +1011,24 @@ async def async_setup(hass: HomeAssistant, _config: dict) -> bool:
         raise HomeAssistantError(f"Unknown Termogea zone_id: {zone_id}")
 
     async def _apply_all_zone_policies_service(_call: ServiceCall) -> None:
-        for entry_data in hass.data[DOMAIN].values():
+        # Si scorre una copia: ogni zona attende la centralina, e intanto la
+        # voce puo' sparire o ricomparire (salvataggio delle opzioni, che
+        # ricarica l'integrazione). Scorrendo il dizionario vivo il servizio
+        # moriva con "dictionary changed size during iteration".
+        for entry_id, entry_data in list(hass.data[DOMAIN].items()):
             storage: TermogeaStorageManager = entry_data[DATA_STORAGE]
-            for zone in storage.config.zones:
+            for zone in list(storage.config.zones):
+                # Voce scaricata o sostituita a meta' giro: si smette. Il
+                # client di quella voce non va piu' usato, e la voce nuova
+                # ripassa la policy da se' quando parte.
+                if hass.data[DOMAIN].get(entry_id) is not entry_data:
+                    break
                 await _apply_policy(zone, entry_data)
 
     async def _set_zone_enabled_service(call: ServiceCall) -> None:
         zone_id = call.data[ATTR_ZONE_ID]
         enabled = bool(call.data[ATTR_ENABLED])
-        for entry_data in hass.data[DOMAIN].values():
+        for entry_data in list(hass.data[DOMAIN].values()):
             storage: TermogeaStorageManager = entry_data[DATA_STORAGE]
             zone = storage.get_zone(zone_id)
             if zone is None:
@@ -1064,7 +1073,7 @@ async def async_setup(hass: HomeAssistant, _config: dict) -> bool:
 
         risposta: ServiceResponse = {"mapping": [], "registers": []}
 
-        for entry_data in hass.data[DOMAIN].values():
+        for entry_data in list(hass.data[DOMAIN].values()):
             client: TermogeaClient = entry_data[DATA_CLIENT]
             storage: TermogeaStorageManager = entry_data[DATA_STORAGE]
 
