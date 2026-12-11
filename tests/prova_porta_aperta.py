@@ -16,8 +16,10 @@ fascia, comando manuale, casa vuota, sensore non disponibile); il gestore dei
 timer (passaggio breve senza scritture, spegnimento allo scadere, riaccensione
 alla chiusura, ritentativo, riavvio con porta aperta o con zona rimasta
 spenta); il salvataggio del campo; con node, il simbolo sulla card.
-COSA NON PROVA. La scrittura vera sulla centralina e i timer veri di Home
-Assistant: quelli si provano sul campo aprendo la porta.
+Con la _apply_policy vera presa da __init__.py: a porta aperta si scrive solo lo
+spegnimento, nessun setpoint, presenza o no (richiesta dell'utente dell'11/12).
+COSA NON PROVA. La centralina vera e i timer veri di Home Assistant: quelli si
+provano sul campo aprendo la porta.
 """
 
 import asyncio
@@ -214,24 +216,30 @@ verifica(policy.door_open_since(casa("on", 30), zona("zona_4", "salone")) is not
 d = decidi(casa("on", 59.9))
 verifica(d.zone_enabled, "aperta da 59,9 s: ancora accesa")
 d = decidi(casa("on", 60))
-verifica((d.zone_enabled, d.policy_reason, d.effective_target) == (False, "door_open", 20.0),
-         f"aperta da 60 s: spenta, motivo door_open, setpoint di porta chiusa e non di spento ({d.policy_reason} {d.effective_target})")
+verifica((d.zone_enabled, d.policy_reason, d.effective_target) == (False, "door_open", None),
+         f"aperta da 60 s: spenta, motivo door_open, nessun setpoint da scrivere ({d.policy_reason} {d.effective_target})")
 d = decidi(casa("on", 600, presenza="on"))
 verifica((d.zone_enabled, d.policy_reason) == (False, "door_open"), "con qualcuno nella stanza: spenta lo stesso")
-verifica(d.effective_target == 21.0, f"con qualcuno nella stanza: setpoint resta il comfort ({d.effective_target})")
+verifica(d.effective_target is None, f"con qualcuno nella stanza: nessun setpoint, la presenza non comanda ({d.effective_target})")
+uguali = {
+    (x.zone_enabled, x.policy_reason, x.effective_target)
+    for x in (decidi(casa("on", 600, presenza=p)) for p in ("on", "off", "on", "off"))
+}
+verifica(uguali == {(False, "door_open", None)},
+         f"presenza che va e viene a porta aperta: decisione sempre uguale ({uguali})")
 ORA[0] = dt.datetime(2026, 12, 9, 23, 30, tzinfo=UTC)  # nella prova l'ora locale e' questa
 d = decidi(casa())
 verifica(d.policy_reason == "schedule_night", f"di notte a porta chiusa: Notte ({d.policy_reason})")
 d = decidi(casa("on", 600))
 verifica(d.policy_reason == "door_open", f"di notte a porta aperta: spenta ({d.policy_reason})")
-verifica(d.effective_target == 18.0, f"di notte a porta aperta: setpoint della Notte ({d.effective_target})")
+verifica(d.effective_target is None, f"di notte a porta aperta: nessun setpoint ({d.effective_target})")
 ORA[0] = dt.datetime(2026, 12, 9, 15, 0, tzinfo=UTC)
 forzata = zona("zona_4", "salone")
 forzata.manual_override_temp = 23.0
 forzata.manual_override_until = "2026-12-09T16:00:00+00:00"
 d = decidi(casa("on", 120), forzata)
 verifica(d.policy_reason == "door_open", "vince anche su una temperatura forzata a mano")
-verifica(d.effective_target == 23.0, f"con temperatura forzata: setpoint resta quello forzato ({d.effective_target})")
+verifica(d.effective_target is None, f"con temperatura forzata: nessun setpoint scritto ({d.effective_target})")
 d = decidi(casa("off"), forzata)
 verifica(d.policy_reason == "manual_override", "alla chiusura il comando manuale ancora in corso torna a valere")
 d = decidi(casa("on", 600, persona="not_home"))
@@ -409,6 +417,80 @@ mgr2 = door_pause.DoorPauseManager(hass2, FintoStorage(), coord2, _applica2)
 mgr2.async_start()
 esegui(hass2)
 verifica(scritte2 == [], "avvio con casa vuota e zone spente: non le riaccende (la policy le vuole spente)")
+
+
+print("scritture sulla centralina (la _apply_policy vera, da __init__.py)")
+import ast  # noqa: E402
+import textwrap  # noqa: E402
+
+_init = (PKG / "__init__.py").read_text()
+_albero = ast.parse(_init)
+_src = next(
+    textwrap.dedent(ast.get_source_segment(_init, n))
+    for n in ast.walk(_albero)
+    if isinstance(n, ast.AsyncFunctionDef) and n.name == "_apply_policy"
+)
+
+
+class _Reg:
+    def __init__(self, nome, heat=None, off=None):
+        self.nome, self.heat_value, self.off_value = nome, heat, off
+
+
+class _Client:
+    def __init__(self):
+        self.scritte = []
+
+    async def async_write_scaled_register(self, reg, valore):
+        self.scritte.append((reg.nome, valore))
+
+    async def async_write_register_value(self, reg, valore):
+        self.scritte.append((reg.nome, valore))
+
+
+class _Coord:
+    observed_season = "winter"
+    data = {}
+
+    async def async_request_refresh(self):
+        pass
+
+
+class _Storage:
+    def __init__(self, z):
+        self.config = types.SimpleNamespace(global_config=config_casa(), zones=[z])
+
+
+async def _nessuna_stagione(*_a, **_k):
+    pass
+
+
+def scritture(hass_finto, z):
+    z.target_temperature = _Reg("setpoint")
+    z.hvac_mode = _Reg("onoff", heat=1, off=0)
+    client = _Client()
+    spazio = {
+        "hass": hass_finto, "ZoneDefinition": object,
+        "DATA_COORDINATOR": "c", "DATA_CLIENT": "k", "DATA_STORAGE": "s",
+        "evaluate_zone_policy": policy.evaluate_zone_policy,
+        "resolve_active_season": policy.resolve_active_season,
+        "conditioning_is_cooling": policy.conditioning_is_cooling,
+        "SEASON_MODE_WINTER": "winter", "SEASON_MODE_SUMMER": "summer",
+        "_sync_zone_season_register": _nessuna_stagione,
+    }
+    exec(_src, spazio)
+    asyncio.run(spazio["_apply_policy"](z, {"c": _Coord(), "k": client, "s": _Storage(z)}))
+    return client.scritte
+
+
+w = scritture(casa("on", 600, presenza="on"), zona("zona_4", "salone"))
+verifica(w == [("onoff", 0)], f"porta aperta con qualcuno nella stanza: solo spegnimento, nessun setpoint ({w})")
+w = scritture(casa("on", 600, presenza="off"), zona("zona_4", "salone"))
+verifica(w == [("onoff", 0)], f"porta aperta, stanza vuota: stessa scrittura ({w})")
+w = scritture(casa("off", presenza="on"), zona("zona_4", "salone"))
+verifica(w == [("setpoint", 21.0), ("onoff", 1)], f"porta chiusa con qualcuno: comfort e accesa ({w})")
+w = scritture(casa("on", 30, presenza="on"), zona("zona_4", "salone"))
+verifica(w == [("setpoint", 21.0), ("onoff", 1)], f"porta aperta da 30 s: ancora normale, la presenza conta ({w})")
 
 
 print("simbolo sulla card")

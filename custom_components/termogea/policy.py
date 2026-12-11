@@ -413,14 +413,8 @@ def _evaluate_zone_policy_core(
     zones: list[ZoneDefinition],
     settings: GlobalConfig,
     observed_season: str | None = None,
-    *,
-    ignore_door: bool = False,
 ) -> PolicyDecision:
-    """Compute the current policy decision for a zone.
-
-    ignore_door serve solo al ramo della porta aperta, per sapere che cosa
-    farebbe la zona a porta chiusa.
-    """
+    """Compute the current policy decision for a zone."""
 
     assigned_people_present = any(_is_on(hass, person) for person in zone.people)
     presence_detected = bool(zone.presence_sensor and _is_on(hass, zone.presence_sensor))
@@ -455,20 +449,23 @@ def _evaluate_zone_policy_core(
     # chiusura la zona torna a quello che decide il resto della policy: il
     # comando manuale ancora in corso compreso.
     #
-    # La zona si spegne e basta: il setpoint resta quello che avrebbe a porta
-    # chiusa. Con il valore di "spento" (18 gradi in inverno) la zona, gia'
-    # spenta sulla centralina, sembrava messa a 18 gradi; e alla chiusura il
-    # setpoint doveva comunque tornare indietro.
-    if not ignore_door and door_pause_active(hass, zone):
-        closed = _evaluate_zone_policy_core(
-            hass, zone, zones, settings, observed_season, ignore_door=True
-        )
+    # La zona si spegne e basta: nessun setpoint (effective_target None, e
+    # _apply_policy non scrive il registro). Resta quello che c'era quando la
+    # porta si e' aperta, finche' non si richiude.
+    # - 0.2.16 scriveva il valore di "spento" (18 gradi in inverno): la zona,
+    #   gia' spenta, sembrava regolata a 18 gradi.
+    # - 0.2.17 scriveva il target "a porta chiusa", che pero' dipende dalla
+    #   presenza: a ogni passaggio davanti al sensore il setpoint saltava fra
+    #   20 e 21 con la porta aperta. L'utente: la porta aperta deve spegnere
+    #   la zona anche con qualcuno nella stanza, e la presenza non deve piu'
+    #   comandare niente.
+    if door_pause_active(hass, zone):
         return PolicyDecision(
             assigned_people_present=assigned_people_present,
             presence_detected=presence_detected,
             zone_enabled=False,
             policy_reason=POLICY_REASON_DOOR_OPEN,
-            effective_target=closed.effective_target,
+            effective_target=None,
             active_mode=active_mode,
         )
 
